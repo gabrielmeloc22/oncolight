@@ -1,0 +1,60 @@
+node_modules/
+dist/
+# Named explicitly too, same reasoning as apps/mediador/.data/ below: the
+# generic dist/ rule above already matches it, but this is the mediador's
+# own compiled, runnable server (Round E gave `build` a real emit), not a
+# throwaway build artifact, and it must never be mistaken for tracked
+# source.
+apps/mediador/dist/
+build/
+.next/
+*.local
+.env
+.env.*
+!.env.example
+.DS_Store
+coverage/
+*.tsbuildinfo
+data/
+*.sqlite
+*.sqlite-journal
+
+# The mediador's database: a real clinical record once a pilot runs. The
+# same class of mistake the PNG rule below caught, and worse — this has to
+# exist before the file does, never after.
+apps/mediador/.data/
+*.db
+*.db-wal
+*.db-shm
+
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.webp
+!OncoLight/src/imports/*.svg
+
+# Icones do PWA instalavel: unicos PNGs versionados, gerados a partir do
+# Logo.tsx (marca, nao fotografia clinica).
+!apps/replica/public/icons/*.png
+
+# Diretorio de trabalho do subagent-driven-development: rascunho, nao versionado
+.superpowers/
+
+# Documentos internos de processo: especificacao de projeto, plano de
+# implementacao e registro de decisoes. Ficam no disco para consulta, fora do
+# repositorio. Um architecture.md publico pode viver em docs/ no futuro.
+docs/specs/
+docs/plans/
+docs/fase-1-decisoes.md
+docs/fase-2-pendencias-humanas.md
+# Instantaneo do Linear para entrega; envelhece, nao e' fonte da verdade.
+docs/oncolight-issues.xlsx
+docs/oncolight-cronograma.xlsx
+
+# Export do Figma Make. Referencia visual para as telas, nao base do codigo.
+# Fica no disco para consulta durante a Fase 2, fora do repositorio.
+OncoLight/
+docs/proposta-camada-sincronizacao.md
+docs/dossie-evidencias.md
