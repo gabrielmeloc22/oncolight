@@ -1,0 +1,647 @@
+import { describe, expect, it, vi } from "vitest";
+import { createEngine, type Engine } from "./engine.js";
+import { amend, attribute, event, type Op } from "./op.js";
+import { attributesOf, eventsOf, type Projection } from "./projection.js";
+import type { Schema } from "./schema.js";
+import { memoryStore } from "./store.js";
+
+const schema: Schema = {
+  entities: {
+    patient: {
+      fields: {
+        name: { kind: "attribute" },
+        status: {
+          kind: "state",
+          absorbing: ["deceased"],
+          reversible: ["in_treatment", "completed"],
+        },
+      },
+    },
+    session: { fields: {} },
+  },
+};
+
+const patient = { kind: "patient", id: "p1" };
+
+const nameOfP1: Projection<unknown> = {
+  name: "nameOfP1",
+  fold: (ops, s) => attributesOf(ops, patient, s).name,
+};
+
+const statusOfP1: Projection<unknown> = {
+  name: "statusOfP1",
+  fold: (ops, s) => attributesOf(ops, patient, s).status,
+};
+
+/** Counts occurrences rather than resolving to one winner. */
+const sessionCountOfP1: Projection<number> = {
+  name: "sessionCountOfP1",
+  fold: (ops) => eventsOf(ops, "session", "p1").length,
+};
+
+function engine(replica = "a", actor = "ana") {
+  return createEngine({
+    store: memoryStore(),
+    schema,
+    actor: actor as never,
+    replica: replica as never,
+    now: () => 1_000,
+  });
+}
+
+describe("record.commit", () => {
+  it("stamps id, actor, replica, and version vector", async () => {
+    const e = await engine();
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const [op] = e.replication.export({});
+    expect(op).toMatchObject({ actor: "ana", replica: "a", vv: { a: 1 } });
+    expect(op?.id).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it("gives each operation in the batch its own position in the vector", async () => {
+    const e = await engine();
+    await e.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute(patient, "p1", "status", "in_treatment"),
+    ]);
+    expect(e.replication.export({}).map((o) => o.vv.a)).toEqual([1, 2]);
+  });
+
+  it("does nothing with an empty batch", async () => {
+    const e = await engine();
+    await e.record.commit([]);
+    expect(e.replication.vv()).toEqual({});
+  });
+});
+
+describe("record.select", () => {
+  it("returns the same store for the same projection", async () => {
+    const e = await engine();
+    expect(e.record.select(nameOfP1)).toBe(e.record.select(nameOfP1));
+  });
+
+  it("recomputes after a commit", async () => {
+    const e = await engine();
+    const s = e.record.select(nameOfP1);
+    expect(s.get()).toBeUndefined();
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    expect(s.get()).toBe("Ana");
+  });
+
+  it("notifies subscribers", async () => {
+    const e = await engine();
+    const seen: unknown[] = [];
+    e.record.select(nameOfP1).subscribe((v) => seen.push(v));
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    expect(seen).toEqual(["Ana"]);
+  });
+
+  it("does not fold a projection that has no subscribers on commit", async () => {
+    const e = await engine();
+    let folds = 0;
+    const counter: Projection<number> = {
+      name: "counter",
+      fold: () => ++folds,
+    };
+    e.record.select(counter);
+    const before = folds;
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    expect(folds).toBe(before);
+  });
+
+  it("select refreshes a stale projection even without a subscriber", async () => {
+    const e = await engine();
+    e.record.select(nameOfP1);
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    expect(e.record.select(nameOfP1).get()).toBe("Ana");
+  });
+
+  it("subscribing after a commit delivers fresh data despite having gone stale", async () => {
+    const e = await engine();
+    const s = e.record.select(nameOfP1);
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    s.subscribe(vi.fn());
+    expect(s.get()).toBe("Ana");
+  });
+
+  it("folds per commit track the number of subscribed projections, not the number ever registered", async () => {
+    const e = await engine();
+    let foldsA = 0;
+    let foldsB = 0;
+    let foldsC = 0;
+    const a: Projection<number> = { name: "a", fold: () => ++foldsA };
+    const b: Projection<number> = { name: "b", fold: () => ++foldsB };
+    const c: Projection<number> = { name: "c", fold: () => ++foldsC };
+
+    e.record.select(a).subscribe(vi.fn());
+    e.record.select(b).subscribe(vi.fn());
+    e.record.select(c);
+
+    const before = { a: foldsA, b: foldsB, c: foldsC };
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+
+    expect(foldsA).toBe(before.a + 1);
+    expect(foldsB).toBe(before.b + 1);
+    expect(foldsC).toBe(before.c);
+  });
+});
+
+describe("record.history", () => {
+  it("lists the entity's operations", async () => {
+    const e = await engine();
+    await e.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute({ kind: "patient", id: "p2" }, "p2", "name", "Lucas"),
+    ]);
+    expect(e.record.history(patient).get()).toHaveLength(1);
+  });
+
+  it("marks an operation as retracted without removing it", async () => {
+    const e = await engine();
+    await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { data: "x" })]);
+    const target = e.replication.export({})[0]!;
+    await e.record.commit([
+      {
+        type: "amendment",
+        entity: { kind: "session", id: "s1" },
+        scope: "p1",
+        target: target.id,
+        payload: { retracts: { reason: "recorded on the wrong patient" } },
+      },
+    ]);
+    const h = e.record.history({ kind: "session", id: "s1" }).get();
+    expect(h).toHaveLength(2);
+    expect(h.find((o) => o.id === target.id)?.retracted).toBe(true);
+  });
+});
+
+describe("replication", () => {
+  it("export returns what the caller doesn't have yet", async () => {
+    const e = await engine();
+    await e.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute(patient, "p1", "name", "Ana B"),
+    ]);
+    expect(e.replication.export({})).toHaveLength(2);
+    expect(e.replication.export({ a: 1 })).toHaveLength(1);
+    expect(e.replication.export({ a: 2 })).toHaveLength(0);
+  });
+
+  it("export answers in per-replica sequence order, whatever order the store returned", async () => {
+    const source = await engine("a");
+    await source.record.commit([
+      attribute(patient, "p1", "name", "Ana 1"),
+      attribute(patient, "p1", "name", "Ana 2"),
+      attribute(patient, "p1", "name", "Ana 3"),
+      attribute(patient, "p1", "name", "Ana 4"),
+    ]);
+    const other = await engine("b");
+    await other.record.commit([attribute(patient, "p2", "name", "Bia 1")]);
+    await source.replication.import(other.replication.export({}));
+
+    const written = source.replication.export({});
+    // Fixed permutation standing in for a shuffled store order.
+    const shuffled = [written[3], written[0], written[4], written[2], written[1]] as Op[];
+    expect(shuffled.map((o) => o.vv[o.replica])).not.toEqual([1, 2, 3, 4, 1]);
+
+    const restarted = await createEngine({
+      store: memoryStore(shuffled),
+      schema,
+      actor: "ana" as never,
+      replica: "a" as never,
+      now: () => 1_000,
+    });
+
+    const exported = restarted.replication.export({});
+    expect(exported.map((o) => `${o.replica}${o.vv[o.replica]}`)).toEqual([
+      "a1",
+      "a2",
+      "a3",
+      "a4",
+      "b1",
+    ]);
+  });
+
+  it("makes every prefix of export a contiguous prefix of each replica's sequence", async () => {
+    const source = await engine("a");
+    await source.record.commit([
+      attribute(patient, "p1", "name", "Ana 1"),
+      attribute(patient, "p1", "name", "Ana 2"),
+      attribute(patient, "p1", "name", "Ana 3"),
+    ]);
+    const other = await engine("b");
+    await other.record.commit([
+      attribute(patient, "p2", "name", "Bia 1"),
+      attribute(patient, "p2", "name", "Bia 2"),
+    ]);
+    await source.replication.import(other.replication.export({}));
+    const written = source.replication.export({});
+    const restarted = await createEngine({
+      store: memoryStore([written[4], written[1], written[3], written[0], written[2]] as Op[]),
+      schema,
+      actor: "ana" as never,
+      replica: "a" as never,
+      now: () => 1_000,
+    });
+
+    const exported = restarted.replication.export({});
+    for (let cut = 1; cut <= exported.length; cut++) {
+      const prefix = exported.slice(0, cut);
+      const published: Record<string, number> = {};
+      for (const op of prefix) {
+        published[op.replica] = Math.max(published[op.replica] ?? 0, op.vv[op.replica] ?? 0);
+      }
+      const stranded = exported
+        .slice(cut)
+        .filter((op) => (op.vv[op.replica] ?? 0) <= (published[op.replica] ?? 0));
+      expect(stranded).toEqual([]);
+    }
+  });
+
+  it("import applies and counts", async () => {
+    const source = await engine("a");
+    await source.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const target = await engine("b");
+    const r = await target.replication.import(source.replication.export({}));
+    expect(r).toMatchObject({ applied: 1, duplicates: 0 });
+    expect(target.record.select(nameOfP1).get()).toBe("Ana");
+  });
+
+  it("import is idempotent", async () => {
+    const source = await engine("a");
+    await source.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const batch = source.replication.export({});
+    const target = await engine("b");
+    await target.replication.import(batch);
+    const second = await target.replication.import(batch);
+    expect(second).toMatchObject({ applied: 0, duplicates: 1 });
+    expect(target.replication.export({})).toHaveLength(1);
+  });
+
+  it("applies an operation delivered twice inside one batch only once", async () => {
+    const source = await engine("a");
+    await source.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+    ]);
+    const batch = source.replication.export({});
+    expect(batch).toHaveLength(1);
+
+    const target = await engine("b");
+    const r = await target.replication.import([...batch, ...batch]);
+
+    expect(r).toMatchObject({ applied: 1, duplicates: 1 });
+    expect(target.replication.export({})).toHaveLength(1);
+    expect(target.record.select(sessionCountOfP1).get()).toBe(1);
+  });
+
+  it("counts within-batch repeats and already-known operations alike", async () => {
+    const source = await engine("a");
+    await source.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const known = source.replication.export({});
+    await source.record.commit([attribute(patient, "p1", "name", "Ana B")]);
+    const fresh = source.replication.export({}).filter((o) => !known.some((k) => k.id === o.id));
+    expect(fresh).toHaveLength(1);
+
+    const target = await engine("b");
+    await target.replication.import(known);
+    const r = await target.replication.import([...known, ...fresh, ...fresh]);
+
+    expect(r).toMatchObject({ applied: 1, duplicates: 2 });
+    expect(target.replication.export({})).toHaveLength(2);
+    expect(target.record.select(nameOfP1).get()).toBe("Ana B");
+  });
+
+  it("applies operations out of order without buffering", async () => {
+    const source = await engine("a");
+    await source.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute(patient, "p1", "name", "Ana B"),
+    ]);
+    const batch = source.replication.export({});
+    const target = await engine("b");
+    await target.replication.import([batch[1]!]);
+    expect(target.record.select(nameOfP1).get()).toBe("Ana B");
+    await target.replication.import([batch[0]!]);
+    expect(target.record.select(nameOfP1).get()).toBe("Ana B");
+  });
+
+  it("reports a gap when a position is missing", async () => {
+    const source = await engine("a");
+    await source.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute(patient, "p1", "name", "Ana B"),
+    ]);
+    const target = await engine("b");
+    const r = await target.replication.import([source.replication.export({})[1]!]);
+    expect(r.gaps).toEqual({ a: 1 });
+  });
+
+  it("reports a gap revealed by another replica's operation's version vector", async () => {
+    const a = await engine("a");
+    await a.record.commit([
+      attribute(patient, "p1", "name", "Ana 1"),
+      attribute(patient, "p1", "name", "Ana 2"),
+      attribute(patient, "p1", "name", "Ana 3"),
+      attribute(patient, "p1", "name", "Ana 4"),
+      attribute(patient, "p1", "name", "Ana 5"),
+    ]);
+    const b = await engine("b");
+    await b.replication.import(a.replication.export({}));
+    const beforeBsCommit = b.replication.vv();
+    await b.record.commit([attribute(patient, "p1", "name", "Ana B")]);
+    const bsOp = b.replication.export(beforeBsCommit)[0]!;
+    const c = await engine("c");
+    const r = await c.replication.import([bsOp]);
+    expect(r.gaps).toEqual({ a: 5 });
+  });
+
+  it("round trip between two replicas converges", async () => {
+    const a = await engine("a");
+    const b = await engine("b");
+    await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    await b.record.commit([attribute(patient, "p1", "status", "deceased")]);
+    await b.replication.import(a.replication.export(b.replication.vv()));
+    await a.replication.import(b.replication.export(a.replication.vv()));
+    expect(a.replication.export({})).toHaveLength(2);
+    expect(b.replication.export({})).toHaveLength(2);
+  });
+
+  it("reports a field two replicas wrote concurrently", async () => {
+    const a = await engine("a");
+    await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const aOp = a.replication.export({})[0]!;
+
+    const b = await engine("b");
+    await b.record.commit([attribute(patient, "p1", "name", "Beatriz")]);
+    const bOp = b.replication.export({})[0]!;
+
+    const r = await a.replication.import([bOp]);
+    expect(r.divergences).toHaveLength(1);
+    const [d] = r.divergences;
+    expect(d).toMatchObject({ entity: patient, field: "name" });
+    expect([...d!.ops].sort()).toEqual([aOp.id, bOp.id].sort());
+  });
+
+  it("reports nothing for a sequential edit history", async () => {
+    const a = await engine("a");
+    await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    await a.record.commit([attribute(patient, "p1", "name", "Ana Beatriz")]);
+    await a.record.commit([attribute(patient, "p1", "name", "Ana B.")]);
+
+    const b = await engine("b");
+    const r = await b.replication.import(a.replication.export({}));
+    expect(r.divergences).toEqual([]);
+  });
+
+  it("reports nothing when the import applied nothing", async () => {
+    const a = await engine("a");
+    await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const batch = a.replication.export({});
+    const b = await engine("b");
+    await b.replication.import(batch);
+    const r = await b.replication.import(batch);
+    expect(r).toMatchObject({ applied: 0, duplicates: 1, divergences: [] });
+  });
+
+  describe("divergences (whole-log form)", () => {
+    it("reports the same divergence a fresh call would find via import", async () => {
+      const a = await engine("a");
+      await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+      const aOp = a.replication.export({})[0]!;
+
+      const b = await engine("b");
+      await b.record.commit([attribute(patient, "p1", "name", "Beatriz")]);
+      const bOp = b.replication.export({})[0]!;
+
+      await a.replication.import([bOp]);
+
+      expect(a.replication.divergences()).toHaveLength(1);
+      const [d] = a.replication.divergences();
+      expect(d).toMatchObject({ entity: patient, field: "name" });
+      expect([...d!.ops].sort()).toEqual([aOp.id, bOp.id].sort());
+    });
+
+    it("keeps reporting a divergence after a later import that touches a different entity", async () => {
+      const a = await engine("a");
+      await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+      const b = await engine("b");
+      await b.record.commit([attribute(patient, "p1", "name", "Beatriz")]);
+      await a.replication.import(b.replication.export({}));
+      expect(a.replication.divergences()).toHaveLength(1);
+
+      const c = await engine("c");
+      await c.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+      const secondImport = await a.replication.import(c.replication.export({}));
+
+      expect(secondImport.divergences).toEqual([]);
+      expect(a.replication.divergences()).toHaveLength(1);
+    });
+
+    it("reports nothing when nothing in the log is concurrent", async () => {
+      const a = await engine("a");
+      await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+      expect(a.replication.divergences()).toEqual([]);
+    });
+  });
+
+  describe("subscribe", () => {
+    it("notifies after a local commit", async () => {
+      const a = await engine("a");
+      const listener = vi.fn();
+      a.replication.subscribe(listener);
+
+      await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    it("notifies after an import that applies at least one operation", async () => {
+      const a = await engine("a");
+      const b = await engine("b");
+      await b.record.commit([attribute(patient, "p1", "name", "Ana")]);
+      const listener = vi.fn();
+      a.replication.subscribe(listener);
+
+      await a.replication.import(b.replication.export({}));
+
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops notifying once unsubscribed", async () => {
+      const a = await engine("a");
+      const listener = vi.fn();
+      const unsubscribe = a.replication.subscribe(listener);
+      unsubscribe();
+
+      await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+
+      expect(listener).not.toHaveBeenCalled();
+    });
+  });
+
+  it("does not report an overridden absorbing write as a divergence", async () => {
+    // Causally dominates and still loses — overridden, not concurrent.
+    const a = await engine("a");
+    await a.record.commit([attribute(patient, "p1", "status", "deceased")]);
+    const b = await engine("b");
+    await b.replication.import(a.replication.export({}));
+    await b.record.commit([attribute(patient, "p1", "status", "in_treatment")]);
+
+    const r = await a.replication.import(b.replication.export(a.replication.vv()));
+
+    expect(r.divergences).toEqual([]);
+    expect(a.record.select(statusOfP1).get()).toBe("deceased");
+  });
+
+  describe("competing corrections", () => {
+    const session = { kind: "session", id: "s1" };
+
+    /** Throws rather than returning undefined — a miss means the test is broken. */
+    function held(e: Engine, match: (op: Op) => boolean): Op {
+      const op = e.replication.export({}).find(match);
+      if (!op) throw new Error("expected the operation to be in the replica's log");
+      return op;
+    }
+
+    const isAmendment = (o: Op) => o.type === "amendment";
+
+    it("reports two concurrent corrections of one attribute operation", async () => {
+      const a = await engine("a");
+      await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+      const original = held(a, (o) => o.type !== "amendment");
+
+      const b = await engine("b");
+      await b.replication.import([original]);
+
+      await a.record.commit([amend(patient, "p1", original.id, { replaces: { value: "Ana B." } })]);
+      await b.record.commit([
+        amend(patient, "p1", original.id, { replaces: { value: "Ana Beatriz" } }),
+      ]);
+      const correctionOfA = held(a, isAmendment);
+      const correctionOfB = held(b, isAmendment);
+
+      const r = await a.replication.import(b.replication.export(a.replication.vv()));
+
+      expect(r.divergences).toEqual([
+        {
+          kind: "correction",
+          entity: patient,
+          target: original.id,
+          ops: [correctionOfA.id, correctionOfB.id].sort(),
+        },
+      ]);
+      expect(a.record.select(nameOfP1).get()).toBe("Ana Beatriz");
+    });
+
+    it("reports two concurrent corrections of one event, which has no field to name", async () => {
+      const a = await engine("a");
+      await a.record.commit([event(session, "p1", { date: "2026-09-01" })]);
+      const original = held(a, (o) => o.type !== "amendment");
+
+      const b = await engine("b");
+      await b.replication.import([original]);
+
+      await a.record.commit([
+        amend(session, "p1", original.id, { replaces: { date: "2026-09-02" } }),
+      ]);
+      await b.record.commit([
+        amend(session, "p1", original.id, { replaces: { date: "2026-09-03" } }),
+      ]);
+      const correctionOfA = held(a, isAmendment);
+      const correctionOfB = held(b, isAmendment);
+
+      const r = await a.replication.import(b.replication.export(a.replication.vv()));
+
+      expect(r.divergences).toEqual([
+        {
+          kind: "correction",
+          entity: session,
+          target: original.id,
+          ops: [correctionOfA.id, correctionOfB.id].sort(),
+        },
+      ]);
+    });
+
+    it("reports a correction a concurrent retraction discarded", async () => {
+      const a = await engine("a");
+      await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+      const original = held(a, (o) => o.type !== "amendment");
+
+      const b = await engine("b");
+      await b.replication.import([original]);
+
+      await a.record.commit([amend(patient, "p1", original.id, { replaces: { value: "Ana B." } })]);
+      await b.record.commit([
+        amend(patient, "p1", original.id, { retracts: { reason: "Cadastro em duplicidade." } }),
+      ]);
+
+      const r = await a.replication.import(b.replication.export(a.replication.vv()));
+
+      expect(r.divergences).toHaveLength(1);
+      expect(r.divergences[0]).toMatchObject({ kind: "correction", target: original.id });
+      expect(a.record.select(nameOfP1).get()).toBeUndefined();
+    });
+
+    it("reports nothing when two concurrent retractions agree", async () => {
+      const a = await engine("a");
+      await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+      const original = held(a, (o) => o.type !== "amendment");
+
+      const b = await engine("b");
+      await b.replication.import([original]);
+
+      await a.record.commit([
+        amend(patient, "p1", original.id, { retracts: { reason: "Paciente errado." } }),
+      ]);
+      await b.record.commit([
+        amend(patient, "p1", original.id, { retracts: { reason: "Cadastro em duplicidade." } }),
+      ]);
+
+      const r = await a.replication.import(b.replication.export(a.replication.vv()));
+
+      expect(r.divergences).toEqual([]);
+    });
+
+    it("reports nothing when the second correction saw the first", async () => {
+      const a = await engine("a");
+      await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+      const original = held(a, (o) => o.type !== "amendment");
+      await a.record.commit([amend(patient, "p1", original.id, { replaces: { value: "Ana B." } })]);
+
+      const b = await engine("b");
+      await b.replication.import(a.replication.export({}));
+      await b.record.commit([
+        amend(patient, "p1", original.id, { replaces: { value: "Ana Beatriz" } }),
+      ]);
+
+      const r = await a.replication.import(b.replication.export(a.replication.vv()));
+
+      expect(r.divergences).toEqual([]);
+    });
+
+    it("reports nothing once one of the two competing corrections is itself retracted", async () => {
+      const a = await engine("a");
+      await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+      const original = held(a, (o) => o.type !== "amendment");
+
+      const b = await engine("b");
+      await b.replication.import([original]);
+
+      await a.record.commit([amend(patient, "p1", original.id, { replaces: { value: "Ana B." } })]);
+      await b.record.commit([
+        amend(patient, "p1", original.id, { replaces: { value: "Ana Beatriz" } }),
+      ]);
+      const correctionOfA = held(a, isAmendment);
+
+      await a.replication.import(b.replication.export(a.replication.vv()));
+      expect(a.replication.divergences()).toHaveLength(1);
+
+      await a.record.commit([
+        amend(patient, "p1", correctionOfA.id, { retracts: { reason: "Correção indevida." } }),
+      ]);
+
+      expect(a.replication.divergences()).toEqual([]);
+      expect(a.record.select(nameOfP1).get()).toBe("Ana Beatriz");
+    });
+  });
+});
