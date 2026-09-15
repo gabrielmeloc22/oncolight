@@ -1,0 +1,257 @@
+import {
+  type AmendmentDraft,
+  type EventDraft,
+  newOpId,
+  type OpDraft,
+} from "@multi-class-crdt/engine";
+import { describe, expect, it } from "vitest";
+import { type GeneralSignsPayload, UNANSWERED } from "./entities.js";
+import {
+  amendSession,
+  blankSessionDraft,
+  draftFromSession,
+  recordSession,
+  type SessionDraft,
+} from "./intents.js";
+import type { SessionDetail } from "./projections.js";
+
+function eventsOfKind(ops: readonly OpDraft[], kind: string): EventDraft[] {
+  return ops.filter((o): o is EventDraft => o.type === "event" && o.entity.kind === kind);
+}
+
+describe("recordSession", () => {
+  it("emits one event per filled instrument, never one document", () => {
+    const base = blankSessionDraft();
+    const draft: SessionDraft = {
+      ...base,
+      oag: { ...base.oag, scores: { ...base.oag.scores, fala: 1 } },
+      applications: base.applications.map((a, i) =>
+        i === 0 || i === 3
+          ? {
+              ...a,
+              points: 4,
+              doseJoules: 2,
+              technique: "continuo" as const,
+              laser: "vermelho_660" as const,
+            }
+          : a,
+      ),
+    };
+
+    const ops = recordSession("p1", draft);
+
+    expect(ops).toHaveLength(4);
+    expect(ops.every((o) => o.type === "event")).toBe(true);
+    expect(eventsOfKind(ops, "session")).toHaveLength(1);
+    expect(eventsOfKind(ops, "assessment")).toHaveLength(1);
+    expect(eventsOfKind(ops, "application")).toHaveLength(2);
+
+    // Every event is scoped to the patient and carries the session it belongs to.
+    const events = eventsOfKind(ops, "session")
+      .concat(eventsOfKind(ops, "assessment"))
+      .concat(eventsOfKind(ops, "application"));
+    const sessionId = eventsOfKind(ops, "session")[0]?.entity.id;
+    for (const e of events) expect(e.scope).toBe("p1");
+    for (const e of eventsOfKind(ops, "assessment").concat(eventsOfKind(ops, "application"))) {
+      expect(e.payload).toMatchObject({ session: sessionId });
+    }
+  });
+
+  it("an untouched instrument emits no event at all", () => {
+    const ops = recordSession("p1", blankSessionDraft());
+
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ type: "event", scope: "p1", entity: { kind: "session" } });
+  });
+
+  it("an opened but unanswered instrument emits no event", () => {
+    const base = blankSessionDraft();
+    const draft: SessionDraft = {
+      ...base,
+      applications: base.applications.map((a, i) =>
+        i === 0
+          ? {
+              ...a,
+              points: 2,
+              doseJoules: 1,
+              technique: "varredura" as const,
+              laser: "infravermelho_808" as const,
+            }
+          : a,
+      ),
+    };
+
+    const ops = recordSession("p1", draft);
+
+    expect(eventsOfKind(ops, "assessment")).toHaveLength(0);
+    expect(ops).toHaveLength(2);
+  });
+
+  it("a filled general sign emits an assessment event", () => {
+    const base = blankSessionDraft();
+    const draft: SessionDraft = {
+      ...base,
+      generalSigns: {
+        ...base.generalSigns,
+        signs: { ...base.generalSigns.signs, pele: { state: "alterado", notes: "" } },
+      },
+    };
+
+    const ops = recordSession("p1", draft);
+    const assessments = eventsOfKind(ops, "assessment");
+
+    expect(assessments).toHaveLength(1);
+    expect(assessments[0]?.payload).toMatchObject({
+      instrument: "sinais_gerais",
+      signs: { pele: { state: "alterado", notes: "" } },
+    });
+    expect(ops).toHaveLength(2);
+  });
+
+  it("a site with no data emits no application", () => {
+    const base = blankSessionDraft();
+    const draft: SessionDraft = {
+      ...base,
+      applications: base.applications.map((a, i) =>
+        i === 0 || i === 5
+          ? {
+              ...a,
+              laser: "infravermelho_808" as const,
+              technique: "varredura" as const,
+              doseJoules: 3,
+            }
+          : a,
+      ),
+    };
+
+    const ops = recordSession("p1", draft);
+    const applications = eventsOfKind(ops, "application");
+
+    expect(applications).toHaveLength(2);
+    expect(ops).toHaveLength(3);
+  });
+
+  it("hematology emits an exam only when a value was typed", () => {
+    const base = blankSessionDraft();
+    const draft: SessionDraft = {
+      ...base,
+      hematology: {
+        ...base.hematology,
+        values: { ...base.hematology.values, hematocrito: { baseline: "38", postChemo: "" } },
+      },
+    };
+
+    const ops = recordSession("p1", draft);
+    const exams = eventsOfKind(ops, "exam");
+
+    expect(exams).toHaveLength(1);
+    expect(exams[0]?.payload).toMatchObject({
+      values: { hematocrito: { baseline: "38", postChemo: "" } },
+    });
+    expect(ops).toHaveLength(2);
+  });
+
+  it("each photo emits its own event carrying the content hash", () => {
+    const base = blankSessionDraft();
+    const draft: SessionDraft = {
+      ...base,
+      photos: [
+        { moment: "antes", contentHash: "hash-a", width: 100, height: 100, capturedAt: 1 },
+        { moment: "depois", contentHash: "hash-b", width: 200, height: 200, capturedAt: 2 },
+      ],
+    };
+
+    const ops = recordSession("p1", draft);
+    const photos = eventsOfKind(ops, "photo");
+
+    expect(photos).toHaveLength(2);
+    expect(photos.map((p) => p.payload.contentHash)).toEqual(["hash-a", "hash-b"]);
+    // Each photo is its own event, with a distinct entity id.
+    expect(new Set(photos.map((p) => p.entity.id)).size).toBe(2);
+    expect(ops).toHaveLength(3);
+  });
+});
+
+describe("draftFromSession", () => {
+  // Simulates a replica on a different schema version writing signs this module
+  // wouldn't produce itself.
+  function detailWithGeneralSigns(signs: Readonly<Record<string, unknown>>): SessionDetail {
+    const session = { kind: "session", id: "s1" };
+    return {
+      id: "s1",
+      patientId: "p1",
+      header: { opId: newOpId(), entity: session, payload: blankSessionDraft().header },
+      assessments: [
+        {
+          opId: newOpId(),
+          entity: { kind: "assessment", id: "a1" },
+          payload: { instrument: "sinais_gerais", signs } as unknown as GeneralSignsPayload,
+        },
+      ],
+      applications: [],
+      photos: [],
+    };
+  }
+
+  const PARTIAL_SIGNS = { pele: { state: "alterado", notes: "Palidez leve." } };
+
+  it("fills in a general sign the recorded payload never carried", () => {
+    const draft = draftFromSession(detailWithGeneralSigns(PARTIAL_SIGNS));
+
+    expect(draft.generalSigns.signs.pele).toEqual({ state: "alterado", notes: "Palidez leve." });
+    // Absent means UNANSWERED, never "normal".
+    expect(draft.generalSigns.signs.apetite).toEqual({ state: UNANSWERED, notes: "" });
+    expect(draft.generalSigns.signs.disposicao).toEqual({ state: UNANSWERED, notes: "" });
+  });
+
+  it("records the filled-in signs as unanswered when the session is saved", () => {
+    const draft = draftFromSession(detailWithGeneralSigns(PARTIAL_SIGNS));
+    const assessment = eventsOfKind(recordSession("p1", draft), "assessment")[0];
+
+    expect(assessment?.payload).toMatchObject({
+      instrument: "sinais_gerais",
+      signs: {
+        pele: { state: "alterado", notes: "Palidez leve." },
+        apetite: { state: UNANSWERED, notes: "" },
+        disposicao: { state: UNANSWERED, notes: "" },
+      },
+    });
+  });
+
+  it("keeps a sign this schema version does not name, through to the amendment", () => {
+    // An unnamed sign key survives untouched — this module doesn't know what it means.
+    const hydration = { state: "normal", notes: "Mucosa hidratada." };
+    const detail = detailWithGeneralSigns({ ...PARTIAL_SIGNS, hidratacao: hydration });
+
+    const draft = draftFromSession(detail);
+    expect(draft.generalSigns.signs).toMatchObject({
+      pele: { state: "alterado", notes: "Palidez leve." },
+      apetite: { state: UNANSWERED, notes: "" },
+      hidratacao: hydration,
+    });
+
+    // Editing one sign must not drop an unrecognized one from the payload.
+    const edited: SessionDraft = {
+      ...draft,
+      generalSigns: {
+        ...draft.generalSigns,
+        signs: { ...draft.generalSigns.signs, apetite: { state: "normal", notes: "" } },
+      },
+    };
+    const amendments = amendSession("s1", detail, edited).filter(
+      (op): op is AmendmentDraft => op.type === "amendment",
+    );
+
+    expect(amendments).toHaveLength(1);
+    expect(amendments[0]?.payload).toMatchObject({
+      replaces: {
+        instrument: "sinais_gerais",
+        signs: {
+          pele: { state: "alterado", notes: "Palidez leve." },
+          apetite: { state: "normal", notes: "" },
+          hidratacao: hydration,
+        },
+      },
+    });
+  });
+});
