@@ -1,0 +1,684 @@
+import {
+  amend,
+  attribute,
+  createEngine,
+  event,
+  memoryStore,
+  type Op,
+  type Projection,
+} from "@multi-class-crdt/engine";
+import { describe, expect, it } from "vitest";
+import { type Answered, UNANSWERED } from "./entities.js";
+import { OAG_CATEGORIES } from "./instruments.js";
+import { changeStatus, createPatient } from "./intents.js";
+import {
+  ageAt,
+  oagTotal,
+  patientAudit,
+  patientList,
+  patientProfile,
+  recentSessions,
+  sessionDetail,
+  sessionList,
+} from "./projections.js";
+import { schemaOncoLight } from "./schema.js";
+
+const engine = () =>
+  createEngine({
+    store: memoryStore(),
+    schema: schemaOncoLight,
+    actor: "ana" as never,
+    replica: "a" as never,
+    now: () => 1_000,
+  });
+
+describe("patientList", () => {
+  it("lists patients with name and status", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana", diagnosis: "LLA" }));
+    await e.record.commit(changeStatus("p1", "in_treatment"));
+    expect(e.record.select(patientList).get()).toEqual([
+      expect.objectContaining({ id: "p1", name: "Ana", status: "in_treatment", sessions: 0 }),
+    ]);
+  });
+
+  it("counts sessions as a projection, never as a stored field", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { data: "2026-09-01" }),
+      event({ kind: "session", id: "s2" }, "p1", { data: "2026-09-03" }),
+    ]);
+    expect(e.record.select(patientList).get()[0]?.sessions).toBe(2);
+  });
+
+  it("sorts by name", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p2", { name: "Lucas" }));
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    expect(
+      e.record
+        .select(patientList)
+        .get()
+        .map((p) => p.name),
+    ).toEqual(["Ana", "Lucas"]);
+  });
+
+  it("a status with no declared candidate does not silently become in_treatment", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      attribute({ kind: "patient", id: "p1" }, "p1", "status", "em_remissao"),
+    ]);
+    expect(e.record.select(patientList).get()[0]?.status).toBe("unresolved");
+  });
+});
+
+describe("patientProfile", () => {
+  it("returns all resolved attributes", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana", city: "Santos" }));
+    await e.record.commit(createPatient("p1", { city: "Sao Paulo" }));
+    const p = e.record.select(patientProfile("p1")).get();
+    expect(p).toMatchObject({ name: "Ana", city: "Sao Paulo" });
+  });
+
+  it("returns undefined for a nonexistent patient", async () => {
+    const e = await engine();
+    expect(e.record.select(patientProfile("does-not-exist")).get()).toBeUndefined();
+  });
+
+  it("deceased is not reverted by a later write", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(changeStatus("p1", "deceased"));
+    await e.record.commit(changeStatus("p1", "in_treatment"));
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("deceased");
+  });
+
+  it("relapse works: completed goes back to in treatment", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(changeStatus("p1", "completed"));
+    await e.record.commit(changeStatus("p1", "in_treatment"));
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
+  });
+
+  it("a status with no declared candidate does not silently become in_treatment", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    // Not reachable through `changeStatus` (typed to `Status`): stands in for a
+    // value this schema version doesn't declare.
+    await e.record.commit([
+      attribute({ kind: "patient", id: "p1" }, "p1", "status", "em_remissao"),
+    ]);
+    const status = e.record.select(patientProfile("p1")).get()?.status;
+    expect(status).not.toBe("in_treatment");
+    expect(status).toBe("unresolved");
+  });
+});
+
+/**
+ * A recorded death is absorbing: no later situation write overrides it. It is
+ * withdrawn only by an explicit retraction or correction of the death entry,
+ * always visible on the audit trail.
+ */
+describe("a recorded death", () => {
+  const ref = { kind: "patient", id: "p1" };
+
+  function replica(id: string) {
+    return createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "ana" as never,
+      replica: id as never,
+      now: () => 1_000,
+    });
+  }
+
+  // The attribute op that recorded the death.
+  function deathEntry(e: Awaited<ReturnType<typeof replica>>) {
+    const op = e.record
+      .history(ref)
+      .get()
+      .find((o) => o.type === "attribute" && o.field === "status" && o.value === "deceased");
+    if (!op) throw new Error("expected a recorded death");
+    return op;
+  }
+
+  it("is not beaten by a discharge written by somebody who had already seen it", async () => {
+    // b sees the death, then writes a discharge anyway — that write causally
+    // dominates the death.
+    const a = await replica("a");
+    await a.record.commit(createPatient("p1", { name: "Ana" }));
+    await a.record.commit(changeStatus("p1", "deceased"));
+
+    const b = await replica("b");
+    await b.replication.import(a.replication.export({}));
+    await b.record.commit(changeStatus("p1", "in_treatment"));
+    await a.replication.import(b.replication.export(a.replication.vv()));
+
+    expect(a.record.select(patientProfile("p1")).get()?.status).toBe("deceased");
+    expect(b.record.select(patientProfile("p1")).get()?.status).toBe("deceased");
+  });
+
+  it("is withdrawn by retracting the death entry, and the retraction is on the audit trail", async () => {
+    const e = await replica("a");
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(changeStatus("p1", "deceased"));
+    const death = deathEntry(e);
+
+    await e.record.commit([
+      amend(ref, "p1", death.id, {
+        retracts: { reason: "Óbito registrado no paciente errado." },
+      }),
+    ]);
+
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
+
+    // The death entry is struck through, never absent, on the audit trail.
+    const trail = e.record.select(patientAudit("p1")).get();
+    expect(trail.find((entry) => entry.opId === death.id)?.retracted).toBe(true);
+    expect(trail.find((entry) => entry.amends === death.id)?.summary).toBe(
+      "Retratação do registro de paciente: Óbito registrado no paciente errado.",
+    );
+  });
+
+  it("is withdrawn by correcting the death entry, and the correction is on the audit trail", async () => {
+    const e = await replica("a");
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(changeStatus("p1", "deceased"));
+    const death = deathEntry(e);
+
+    await e.record.commit([amend(ref, "p1", death.id, { replaces: { value: "completed" } })]);
+
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("completed");
+
+    const trail = e.record.select(patientAudit("p1")).get();
+    expect(trail.find((entry) => entry.amends === death.id)?.summary).toBe(
+      "Correção do registro de paciente",
+    );
+  });
+
+  it("stands again when the correction that withdrew it is itself retracted", async () => {
+    const e = await replica("a");
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(changeStatus("p1", "deceased"));
+    const death = deathEntry(e);
+    await e.record.commit([amend(ref, "p1", death.id, { replaces: { value: "completed" } })]);
+    const correction = e.record
+      .history(ref)
+      .get()
+      .find((o) => o.type === "amendment" && o.target === death.id);
+    if (!correction) throw new Error("expected the correction to be in the trail");
+
+    await e.record.commit([
+      amend(ref, "p1", correction.id, { retracts: { reason: "Correção feita por engano." } }),
+    ]);
+
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("deceased");
+    expect(e.record.select(patientAudit("p1")).get()).toHaveLength(4);
+  });
+});
+
+describe("sessionList", () => {
+  it("derives date, mucositis grade and predominant laser from the session's own events", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "assessment", id: "a1" }, "p1", {
+        session: "s1",
+        instrument: "lesoes",
+        fundamental: [],
+        other: "",
+        mucositisGrade: 2,
+        description: "",
+      }),
+      event({ kind: "application", id: "app1" }, "p1", { session: "s1", laser: "vermelho_660" }),
+      event({ kind: "application", id: "app2" }, "p1", { session: "s1", laser: "vermelho_660" }),
+      event({ kind: "application", id: "app3" }, "p1", {
+        session: "s1",
+        laser: "infravermelho_808",
+      }),
+    ]);
+
+    const [summary] = e.record.select(sessionList("p1")).get();
+    expect(summary).toMatchObject({
+      id: "s1",
+      date: "2026-09-01",
+      mucositisGrade: 2,
+      predominantLaser: "vermelho_660",
+      applicationCount: 3,
+    });
+  });
+
+  it("omits mucositis grade and predominant laser when no assessment or application was recorded", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+
+    const [summary] = e.record.select(sessionList("p1")).get();
+    expect(summary?.mucositisGrade).toBeUndefined();
+    expect(summary?.predominantLaser).toBeUndefined();
+    expect(summary?.applicationCount).toBe(0);
+  });
+
+  it("a retracted session is neither listed nor counted", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "session", id: "s2" }, "p1", { date: "2026-09-03" }),
+    ]);
+    const wrong = e.replication
+      .export({})
+      .find((op) => op.entity.kind === "session" && op.entity.id === "s1");
+    if (!wrong) throw new Error("expected the session event to be in the log");
+
+    await e.record.commit([
+      amend({ kind: "session", id: "s1" }, "p1", wrong.id, {
+        retracts: { reason: "Sessão registrada no paciente errado." },
+      }),
+    ]);
+
+    expect(
+      e.record
+        .select(sessionList("p1"))
+        .get()
+        .map((s) => s.id),
+    ).toEqual(["s2"]);
+    expect(e.record.select(patientProfile("p1")).get()?.sessions).toBe(1);
+    expect(e.record.select(patientList).get()[0]?.sessions).toBe(1);
+    // The operation itself is untouched: retracted is a reading, not a delete.
+    expect(e.replication.export({}).some((op) => op.id === wrong.id)).toBe(true);
+  });
+
+  it("a session event carrying no date does not break the fold", async () => {
+    // A fold must be total over the log it's given — a missing field can't throw.
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "session", id: "s2" }, "p1", { practitioner: "Marina" }),
+    ]);
+
+    expect(e.record.select(sessionList("p1")).get()).toEqual([
+      { id: "s2", date: "", applicationCount: 0 },
+      { id: "s1", date: "2026-09-01", applicationCount: 0 },
+    ]);
+  });
+
+  it("memoizes by id so select() does not leak a slot per render", () => {
+    expect(sessionList("p1")).toBe(sessionList("p1"));
+  });
+});
+
+describe("sessionDetail", () => {
+  it("gathers the session header and everything that references it", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01", practitioner: "Ana" }),
+      event({ kind: "assessment", id: "a1" }, "p1", {
+        session: "s1",
+        instrument: "lesoes",
+        mucositisGrade: 1,
+      }),
+      event({ kind: "application", id: "app1" }, "p1", { session: "s1", site: "Palato duro" }),
+      event({ kind: "exam", id: "ex1" }, "p1", { session: "s1", baselineDate: "2026-08-01" }),
+      event({ kind: "photo", id: "ph1" }, "p1", { session: "s1", contentHash: "hash-a" }),
+      // A session recorded on a different patient must never leak in here.
+      event({ kind: "session", id: "s2" }, "p2", { date: "2026-09-02" }),
+      event({ kind: "application", id: "app2" }, "p2", { session: "s2", site: "Palato mole" }),
+    ]);
+
+    const detail = e.record.select(sessionDetail("s1")).get();
+    expect(detail?.header.payload).toMatchObject({ date: "2026-09-01", practitioner: "Ana" });
+    expect(detail?.assessments).toHaveLength(1);
+    expect(detail?.applications).toHaveLength(1);
+    expect(detail?.exam?.payload).toMatchObject({ baselineDate: "2026-08-01" });
+    expect(detail?.photos).toHaveLength(1);
+    expect(detail?.patientId).toBe("p1");
+  });
+
+  it("pairs each instrument with the operation that recorded it", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "application", id: "app1" }, "p1", { session: "s1", site: "Palato duro" }),
+    ]);
+    const committed = e.replication.export({});
+    const sessionOp = committed.find((op) => op.entity.kind === "session");
+    const applicationOp = committed.find((op) => op.entity.kind === "application");
+
+    const detail = e.record.select(sessionDetail("s1")).get();
+    expect(detail?.header.opId).toBe(sessionOp?.id);
+    expect(detail?.header.entity).toEqual({ kind: "session", id: "s1" });
+    expect(detail?.applications[0]?.opId).toBe(applicationOp?.id);
+    expect(detail?.applications[0]?.entity).toEqual({ kind: "application", id: "app1" });
+    // No id folded into the payload itself, which would leak into the log on the next write.
+    expect(detail?.applications[0]?.payload).toEqual({ session: "s1", site: "Palato duro" });
+  });
+
+  it("returns undefined for a nonexistent session", async () => {
+    const e = await engine();
+    expect(e.record.select(sessionDetail("does-not-exist")).get()).toBeUndefined();
+  });
+
+  it("has no exam when hematology was never recorded for the session", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+
+    const detail = e.record.select(sessionDetail("s1")).get();
+    expect(detail?.exam).toBeUndefined();
+  });
+
+  it("memoizes by id so select() does not leak a slot per render", () => {
+    expect(sessionDetail("s1")).toBe(sessionDetail("s1"));
+  });
+});
+
+describe("patientAudit", () => {
+  it("includes operations from the patient and from everything in their scope", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "assessment", id: "a1" }, "p1", { session: "s1", instrument: "lesoes" }),
+    ]);
+    const kinds = e.record
+      .select(patientAudit("p1"))
+      .get()
+      .map((entry) => entry.kind)
+      .sort();
+    expect(kinds).toEqual(["assessment", "patient", "session"]);
+  });
+
+  it("marks a retracted operation as retracted rather than omitting it", async () => {
+    // A retraction that makes the record vanish defeats the trail's purpose.
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+    const sessionOp = e.replication.export({}).find((op) => op.entity.kind === "session");
+    if (!sessionOp) throw new Error("expected the session event to be in the log");
+
+    await e.record.commit([
+      amend({ kind: "session", id: "s1" }, "p1", sessionOp.id, {
+        retracts: { reason: "Sessão registrada no paciente errado." },
+      }),
+    ]);
+
+    const entries = e.record.select(patientAudit("p1")).get();
+    expect(entries).toHaveLength(3);
+    const original = entries.find((entry) => entry.opId === sessionOp.id);
+    expect(original?.retracted).toBe(true);
+  });
+
+  it("links an amendment to the operation it amends", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+    const sessionOp = e.replication.export({}).find((op) => op.entity.kind === "session");
+    if (!sessionOp) throw new Error("expected the session event to be in the log");
+
+    await e.record.commit([
+      amend({ kind: "session", id: "s1" }, "p1", sessionOp.id, {
+        replaces: { date: "2026-09-02" },
+      }),
+    ]);
+
+    const amendment = e.record
+      .select(patientAudit("p1"))
+      .get()
+      .find((entry) => entry.type === "amendment");
+    expect(amendment?.amends).toBe(sessionOp.id);
+  });
+
+  it("orders by display timestamp, newest first, with a deterministic tiebreak", async () => {
+    let currentAt = 0;
+    const e = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "ana" as never,
+      replica: "a" as never,
+      now: () => currentAt,
+    });
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+
+    currentAt = 3_000;
+    await e.record.commit([event({ kind: "session", id: "s-newest" }, "p1", { date: "x" })]);
+
+    currentAt = 1_000;
+    await e.record.commit([event({ kind: "session", id: "s-oldest" }, "p1", { date: "x" })]);
+
+    currentAt = 2_000;
+    await e.record.commit([
+      event({ kind: "session", id: "s-tie-1" }, "p1", { date: "x" }),
+      event({ kind: "session", id: "s-tie-2" }, "p1", { date: "x" }),
+    ]);
+
+    const tiedIds = e.replication
+      .export({})
+      .filter((op) => op.at === 2_000)
+      .map((op) => op.id)
+      .sort((a, b) => (a < b ? 1 : -1));
+
+    const entries = e.record.select(patientAudit("p1")).get();
+    expect(entries.map((entry) => entry.at)).toEqual([3_000, 2_000, 2_000, 1_000, 0]);
+    expect(entries.filter((entry) => entry.at === 2_000).map((entry) => entry.opId)).toEqual(
+      tiedIds,
+    );
+  });
+
+  it("does not include operations from another patient's scope", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(createPatient("p2", { name: "Lucas" }));
+    await e.record.commit([event({ kind: "session", id: "s2" }, "p2", { date: "2026-09-01" })]);
+
+    const entries = e.record.select(patientAudit("p1")).get();
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.kind).toBe("patient");
+  });
+
+  it("memoizes by id so select() does not leak a slot per render", () => {
+    expect(patientAudit("p1")).toBe(patientAudit("p1"));
+  });
+});
+
+// A fold reads only the operation SET — array order isn't part of it.
+function permutationsOf(ops: readonly Op[]): readonly (readonly Op[])[] {
+  return [
+    [...ops].reverse(),
+    [...ops.slice(1), ...ops.slice(0, 1)],
+    [...ops].sort((a, b) => (a.id < b.id ? 1 : -1)),
+  ];
+}
+
+function foldsTheSameInAnyOrder<T>(projection: Projection<T>, ops: readonly Op[]): void {
+  const expected = projection.fold(ops, schemaOncoLight);
+  for (const permuted of permutationsOf(ops)) {
+    expect(projection.fold(permuted, schemaOncoLight)).toEqual(expected);
+  }
+}
+
+describe("folds over the operation set", () => {
+  async function logWithEveryOrderingHazard() {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    await e.record.commit(createPatient("p2", { name: "Ana Beatriz" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-03" }),
+      event({ kind: "session", id: "s2" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "assessment", id: "a1" }, "p1", {
+        session: "s1",
+        instrument: "lesoes",
+        fundamental: [],
+        other: "",
+        mucositisGrade: 2,
+        description: "",
+      }),
+      event({ kind: "assessment", id: "a2" }, "p1", {
+        session: "s1",
+        instrument: "sinais_gerais",
+        signs: {},
+      }),
+      event({ kind: "application", id: "app1" }, "p1", {
+        session: "s1",
+        site: "Palato duro",
+        laser: "infravermelho_808",
+      }),
+      event({ kind: "application", id: "app2" }, "p1", {
+        session: "s1",
+        site: "Palato mole",
+        laser: "vermelho_660",
+      }),
+      event({ kind: "photo", id: "f1" }, "p1", { session: "s1", moment: "antes" }),
+      event({ kind: "photo", id: "f2" }, "p1", { session: "s1", moment: "depois" }),
+    ]);
+    return e;
+  }
+
+  it("every projection folds to the same value whatever order the operations are in", async () => {
+    const e = await logWithEveryOrderingHazard();
+    const ops = e.replication.export({});
+
+    foldsTheSameInAnyOrder(patientList, ops);
+    foldsTheSameInAnyOrder(patientProfile("p1"), ops);
+    foldsTheSameInAnyOrder(sessionList("p1"), ops);
+    foldsTheSameInAnyOrder(sessionDetail("s1"), ops);
+    foldsTheSameInAnyOrder(patientAudit("p1"), ops);
+  });
+
+  it("sorts sessions by clinical date and settles a laser tie the same way every time", async () => {
+    const e = await logWithEveryOrderingHazard();
+    expect(e.record.select(sessionList("p1")).get()).toEqual([
+      { id: "s2", date: "2026-09-01", applicationCount: 0 },
+      {
+        id: "s1",
+        date: "2026-09-03",
+        mucositisGrade: 2,
+        predominantLaser: "vermelho_660",
+        applicationCount: 2,
+      },
+    ]);
+  });
+});
+
+describe("ageAt", () => {
+  it("computes full years", () => {
+    expect(ageAt("2018-03-15", new Date("2026-09-01"))).toBe(8);
+  });
+
+  it("does not count a birthday that has not arrived yet", () => {
+    expect(ageAt("2018-12-25", new Date("2026-09-01"))).toBe(7);
+  });
+
+  it("returns undefined without a birth date", () => {
+    expect(ageAt("", new Date("2026-09-01"))).toBeUndefined();
+  });
+});
+
+describe("oagTotal", () => {
+  function scoresWith(
+    answered: Partial<Record<string, 1 | 2 | 3>>,
+  ): Record<string, Answered<1 | 2 | 3>> {
+    return Object.fromEntries(OAG_CATEGORIES.map((c) => [c.key, answered[c.key] ?? UNANSWERED]));
+  }
+
+  it("the total is absent while no category has been answered", () => {
+    expect(oagTotal(scoresWith({}))).toBeUndefined();
+  });
+
+  it("the total is the sum of answered categories once all are answered", () => {
+    const allOnes = Object.fromEntries(OAG_CATEGORIES.map((c) => [c.key, 1 as const]));
+    expect(oagTotal(scoresWith(allOnes))).toBe(8);
+  });
+
+  it("the total never reads 0", () => {
+    expect(oagTotal({})).not.toBe(0);
+    expect(oagTotal({})).toBeUndefined();
+  });
+
+  it("a partially answered OAG shows no total", () => {
+    const sixOfEight = Object.fromEntries(
+      OAG_CATEGORIES.slice(0, 6).map((c) => [c.key, 2 as const]),
+    );
+    expect(oagTotal(scoresWith(sixOfEight))).toBeUndefined();
+  });
+});
+
+describe("recentSessions", () => {
+  it("gathers sessions from every patient, newest clinical date first", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(createPatient("p2", { name: "Lucas" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "session", id: "s2" }, "p2", { date: "2026-09-05" }),
+      event({ kind: "session", id: "s3" }, "p1", { date: "2026-09-03" }),
+    ]);
+    expect(
+      e.record
+        .select(recentSessions)
+        .get()
+        .map((s) => s.id),
+    ).toEqual(["s2", "s3", "s1"]);
+  });
+
+  it("carries the patient each session belongs to", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+    expect(e.record.select(recentSessions).get()[0]).toEqual({
+      id: "s1",
+      patientId: "p1",
+      patientName: "Ana",
+      date: "2026-09-01",
+    });
+  });
+
+  it("omits a retracted session, like every other clinical projection", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+    const recorded = e.replication.export({}).find((o) => o.entity.id === "s1");
+    await e.record.commit([
+      amend({ kind: "session", id: "s1" }, "p1", recorded?.id as never, {
+        retracts: { reason: "Sessão registrada no paciente errado." },
+      }),
+    ]);
+    expect(e.record.select(recentSessions).get()).toEqual([]);
+  });
+
+  it("breaks a same-date tie deterministically, not by operation order", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "session", id: "s2" }, "p1", { date: "2026-09-01" }),
+    ]);
+    const forward = e.record
+      .select(recentSessions)
+      .get()
+      .map((s) => s.id);
+    const exported = e.replication.export({});
+
+    const other = await createEngine({
+      store: memoryStore([...exported].reverse()),
+      schema: schemaOncoLight,
+      actor: "b" as never,
+      replica: "b" as never,
+      now: () => 2_000,
+    });
+    expect(
+      other.record
+        .select(recentSessions)
+        .get()
+        .map((s) => s.id),
+    ).toEqual(forward);
+  });
+});

@@ -1,0 +1,397 @@
+import {
+  type ActorId,
+  attributesOf,
+  type EntityRef,
+  entitiesOf,
+  eventsOf,
+  type Op,
+  type OpId,
+  type OpType,
+  type Projection,
+  type ReplicaId,
+  retractedIds,
+  UNRESOLVED,
+} from "@multi-class-crdt/engine";
+import {
+  type Answered,
+  type ApplicationPayload,
+  type AssessmentPayload,
+  type ExamPayload,
+  type LesionsPayload,
+  type PhotoPayload,
+  type SessionPayload,
+  UNANSWERED,
+} from "./entities.js";
+import { OAG_CATEGORIES } from "./instruments.js";
+import type { Status } from "./schema.js";
+
+// 8 to 24 once every category is answered, otherwise undefined. Never 0.
+export function oagTotal(scores: Record<string, Answered<1 | 2 | 3>>): number | undefined {
+  let total = 0;
+  for (const category of OAG_CATEGORIES) {
+    const score = scores[category.key];
+    if (score === UNANSWERED || score === undefined) return undefined;
+    total += score;
+  }
+  return total;
+}
+
+export type PatientSummary = {
+  readonly id: string;
+  readonly name: string;
+  readonly diagnosis: string;
+  readonly birthDate: string;
+  /** `"unresolved"`: a status was recorded but its value isn't one this schema
+   *  declares; never treated as `in_treatment`. */
+  readonly status: Status | "unresolved";
+  /** Count of `session` events scoped to this patient. */
+  readonly sessions: number;
+};
+
+export type PatientProfile = PatientSummary & Record<string, unknown>;
+
+// A retracted session doesn't count.
+function countSessions(ops: readonly Op[], patientId: string): number {
+  return eventsOf(ops, "session", patientId).length;
+}
+
+const text = (v: unknown): string => (typeof v === "string" ? v : "");
+
+// UNRESOLVED means something was recorded but couldn't be parsed; never default
+// that to `in_treatment` the way a never-recorded status is.
+function statusOf(a: Record<string, unknown>): Status | "unresolved" {
+  if (a.status === UNRESOLVED) return "unresolved";
+  return (text(a.status) || "in_treatment") as Status;
+}
+
+export const patientList: Projection<PatientSummary[]> = {
+  name: "patientList",
+  fold(ops, schema) {
+    const patients = entitiesOf(ops, "patient").map((ref) => {
+      const a = attributesOf(ops, ref, schema);
+      return {
+        id: ref.id,
+        name: text(a.name),
+        diagnosis: text(a.diagnosis),
+        birthDate: text(a.birthDate),
+        status: statusOf(a),
+        sessions: countSessions(ops, ref.id),
+      };
+    });
+    return patients.sort(
+      (x, y) => x.name.localeCompare(y.name, "pt-BR") || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0),
+    );
+  },
+};
+
+export type RecentSession = {
+  readonly id: string;
+  readonly patientId: string;
+  readonly patientName: string;
+  readonly date: string;
+};
+
+// Reads no clock; a caller filtering "this week" applies its own.
+export const recentSessions: Projection<RecentSession[]> = {
+  name: "recentSessions",
+  fold(ops, schema) {
+    const sessions = entitiesOf(ops, "patient").flatMap((ref) => {
+      const name = text(attributesOf(ops, ref, schema).name);
+      return eventsOf(ops, "session", ref.id).map((session) => ({
+        id: session.entity.id,
+        patientId: ref.id,
+        patientName: name,
+        date: text((session.payload as unknown as SessionPayload).date),
+      }));
+    });
+    return sessions.sort(
+      (x, y) => y.date.localeCompare(x.date) || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0),
+    );
+  },
+};
+
+const cache = new Map<string, Projection<PatientProfile | undefined>>();
+
+/** Memoized by id: `select` identifies projections by reference. */
+export function patientProfile(id: string): Projection<PatientProfile | undefined> {
+  const existing = cache.get(id);
+  if (existing) return existing;
+
+  const p: Projection<PatientProfile | undefined> = {
+    name: `patientProfile(${id})`,
+    fold(ops, schema) {
+      const ref = { kind: "patient", id };
+      const exists = ops.some((o) => o.entity.kind === "patient" && o.entity.id === id);
+      if (!exists) return undefined;
+      const a = attributesOf(ops, ref, schema);
+      return {
+        ...a,
+        id,
+        name: text(a.name),
+        diagnosis: text(a.diagnosis),
+        birthDate: text(a.birthDate),
+        status: statusOf(a),
+        sessions: countSessions(ops, id),
+      };
+    },
+  };
+  cache.set(id, p);
+  return p;
+}
+
+type Laser = NonNullable<ApplicationPayload["laser"]>;
+
+// Tiebreak rank for `predominantLaserOf`, lowest wins.
+const LASER_TIEBREAK: Record<Laser, number> = {
+  vermelho_660: 0,
+  infravermelho_808: 1,
+};
+
+// Sorted by declared rank, not object key order.
+const LASER_WAVELENGTHS: readonly Laser[] = (Object.keys(LASER_TIEBREAK) as Laser[]).sort(
+  (a, b) => LASER_TIEBREAK[a] - LASER_TIEBREAK[b],
+);
+
+// Fully derived; nothing here is stored.
+export type SessionSummary = {
+  readonly id: string;
+  readonly date: string;
+  /** from the `lesoes` assessment of this session, absent if not recorded */
+  readonly mucositisGrade?: 0 | 1 | 2 | 3 | 4;
+  /** the wavelength used at most sites, absent if no application recorded */
+  readonly predominantLaser?: Laser;
+  readonly applicationCount: number;
+};
+
+// `opId`/`entity` sit beside the payload, never inside it — spreading it must not
+// leak an id into the log.
+export type Recorded<T> = {
+  readonly opId: OpId;
+  readonly entity: EntityRef;
+  readonly payload: T;
+};
+
+export type SessionDetail = {
+  readonly id: string;
+  /** Patient this session is scoped to. */
+  readonly patientId: string;
+  readonly header: Recorded<SessionPayload>;
+  readonly assessments: readonly Recorded<AssessmentPayload>[];
+  readonly applications: readonly Recorded<ApplicationPayload>[];
+  readonly exam?: Recorded<ExamPayload>;
+  readonly photos: readonly Recorded<PhotoPayload>[];
+};
+
+function isLesions(a: AssessmentPayload): a is LesionsPayload {
+  return a.instrument === "lesoes";
+}
+
+function mucositisGradeOf(
+  assessments: readonly AssessmentPayload[],
+): 0 | 1 | 2 | 3 | 4 | undefined {
+  const lesions = assessments.find(isLesions);
+  if (!lesions || lesions.mucositisGrade === UNANSWERED) return undefined;
+  return lesions.mucositisGrade;
+}
+
+// Ties go to the lowest-ranked wavelength (deterministic across replicas).
+function predominantLaserOf(applications: readonly ApplicationPayload[]): Laser | undefined {
+  let winner: Laser | undefined;
+  let max = 0;
+  for (const laser of LASER_WAVELENGTHS) {
+    const count = applications.filter((a) => a.laser === laser).length;
+    if (count > max) {
+      max = count;
+      winner = laser;
+    }
+  }
+  return winner;
+}
+
+// Sorted by operation id, not arrival order, so every replica agrees which op is "the" one.
+function ofSession<T>(
+  ops: readonly Op[],
+  kind: string,
+  patientId: string,
+  sessionId: string,
+): Recorded<T>[] {
+  return eventsOf(ops, kind, patientId)
+    .filter((op) => (op.payload as { session?: string }).session === sessionId)
+    .map((op) => ({ opId: op.id, entity: op.entity, payload: op.payload as unknown as T }))
+    .sort((a, b) => (a.opId < b.opId ? -1 : a.opId > b.opId ? 1 : 0));
+}
+
+const sessionListCache = new Map<string, Projection<SessionSummary[]>>();
+
+/** Memoized by id: `select` identifies projections by reference. */
+export function sessionList(patientId: string): Projection<SessionSummary[]> {
+  const existing = sessionListCache.get(patientId);
+  if (existing) return existing;
+
+  const p: Projection<SessionSummary[]> = {
+    name: `sessionList(${patientId})`,
+    fold(ops) {
+      const sessions = eventsOf(ops, "session", patientId).map((session) => {
+        const id = session.entity.id;
+        const header = session.payload as unknown as SessionPayload;
+        const assessments = ofSession<AssessmentPayload>(ops, "assessment", patientId, id).map(
+          (a) => a.payload,
+        );
+        const applications = ofSession<ApplicationPayload>(ops, "application", patientId, id).map(
+          (a) => a.payload,
+        );
+        const mucositisGrade = mucositisGradeOf(assessments);
+        const predominantLaser = predominantLaserOf(applications);
+        return {
+          id,
+          // A fold must be total over its input: raw log data missing a date
+          // would otherwise put `undefined` here and throw in `localeCompare` below.
+          date: text(header.date),
+          ...(mucositisGrade !== undefined ? { mucositisGrade } : {}),
+          ...(predominantLaser !== undefined ? { predominantLaser } : {}),
+          applicationCount: applications.length,
+        };
+      });
+      return sessions.sort(
+        (a, b) => a.date.localeCompare(b.date) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      );
+    },
+  };
+  sessionListCache.set(patientId, p);
+  return p;
+}
+
+const sessionDetailCache = new Map<string, Projection<SessionDetail | undefined>>();
+
+/** Memoized by id: `select` identifies projections by reference. */
+export function sessionDetail(sessionId: string): Projection<SessionDetail | undefined> {
+  const existing = sessionDetailCache.get(sessionId);
+  if (existing) return existing;
+
+  const p: Projection<SessionDetail | undefined> = {
+    name: `sessionDetail(${sessionId})`,
+    fold(ops) {
+      // A session's scope never changes; even a retracted op reveals its patient.
+      const scope = ops.find(
+        (o) => o.entity.kind === "session" && o.entity.id === sessionId,
+      )?.scope;
+      if (scope === undefined) return undefined;
+
+      const session = eventsOf(ops, "session", scope).find((s) => s.entity.id === sessionId);
+      if (!session) return undefined;
+
+      const exam = ofSession<ExamPayload>(ops, "exam", scope, sessionId)[0];
+      return {
+        id: sessionId,
+        patientId: scope,
+        header: {
+          opId: session.id,
+          entity: session.entity,
+          payload: session.payload as unknown as SessionPayload,
+        },
+        assessments: ofSession<AssessmentPayload>(ops, "assessment", scope, sessionId),
+        applications: ofSession<ApplicationPayload>(ops, "application", scope, sessionId),
+        ...(exam !== undefined ? { exam } : {}),
+        photos: ofSession<PhotoPayload>(ops, "photo", scope, sessionId),
+      };
+    },
+  };
+  sessionDetailCache.set(sessionId, p);
+  return p;
+}
+
+export type AuditEntry = {
+  readonly opId: OpId;
+  readonly kind: string; // patient | session | assessment | ...
+  readonly type: OpType;
+  readonly actor: ActorId;
+  readonly replica: ReplicaId;
+  readonly at: number;
+  readonly retracted: boolean;
+  /** set when this entry amends another; the UI nests it under its target */
+  readonly amends?: OpId;
+  readonly summary: string; // pt-BR, human readable
+};
+
+const AUDIT_KIND_LABELS: Record<string, string> = {
+  patient: "paciente",
+  session: "sessão",
+  assessment: "avaliação",
+  application: "aplicação de laser",
+  exam: "exame",
+  photo: "foto",
+};
+
+function auditKindLabel(kind: string): string {
+  return AUDIT_KIND_LABELS[kind] ?? kind;
+}
+
+// Uses "de", not "do" — several labels are feminine (e.g. "sessão").
+function auditSummary(op: Op): string {
+  const label = auditKindLabel(op.entity.kind);
+  switch (op.type) {
+    case "event":
+      return `Registro de ${label} incluído`;
+    case "attribute":
+      return op.field === "status"
+        ? `Situação clínica de ${label} atualizada`
+        : `Dado cadastral de ${label} atualizado`;
+    case "amendment":
+      return "retracts" in op.payload
+        ? `Retratação do registro de ${label}: ${op.payload.retracts.reason}`
+        : `Correção do registro de ${label}`;
+    case "fusion":
+      return `Registro de ${label} unificado com outro registro`;
+  }
+}
+
+const patientAuditCache = new Map<string, Projection<AuditEntry[]>>();
+
+/**
+ * Every operation in a patient's scope, chronological. Unlike every other projection
+ * here, a retracted operation is marked, not omitted — retraction is the fact this
+ * screen exists to make visible. Memoized by id: `select` identifies projections by reference.
+ */
+export function patientAudit(patientId: string): Projection<AuditEntry[]> {
+  const existing = patientAuditCache.get(patientId);
+  if (existing) return existing;
+
+  const p: Projection<AuditEntry[]> = {
+    name: `patientAudit(${patientId})`,
+    fold(ops) {
+      const retracted = retractedIds(ops);
+      return ops
+        .filter((op) => op.scope === patientId)
+        .map(
+          (op): AuditEntry => ({
+            opId: op.id,
+            kind: op.entity.kind,
+            type: op.type,
+            actor: op.actor,
+            replica: op.replica,
+            at: op.at,
+            retracted: retracted.has(op.id),
+            summary: auditSummary(op),
+            ...(op.type === "amendment" ? { amends: op.target } : {}),
+          }),
+        )
+        .sort(
+          // Newest first by display time; id tiebreak is arbitrary but deterministic.
+          (a, b) => b.at - a.at || (a.opId < b.opId ? 1 : -1),
+        );
+    },
+  };
+  patientAuditCache.set(patientId, p);
+  return p;
+}
+
+// Age depends on "today"; not a pure projection — caller supplies the reference date.
+export function ageAt(birthDate: string, reference: Date): number | undefined {
+  if (!birthDate) return undefined;
+  const born = new Date(birthDate);
+  if (Number.isNaN(born.getTime())) return undefined;
+  let years = reference.getFullYear() - born.getFullYear();
+  const month = reference.getMonth() - born.getMonth();
+  if (month < 0 || (month === 0 && reference.getDate() < born.getDate())) years--;
+  return years;
+}
