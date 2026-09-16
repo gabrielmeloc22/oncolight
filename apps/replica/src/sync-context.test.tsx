@@ -1,0 +1,665 @@
+import { createEngine, memoryStore } from "@multi-class-crdt/engine";
+import { createPatient, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Vault } from "./auth/vault.js";
+import { EngineTestProvider } from "./engine-context.js";
+import { deleteCursorDatabase, dexieCursorStore } from "./storage/cursors.js";
+import { SyncProvider, type SyncState, useSyncState } from "./sync-context.js";
+
+vi.mock("./storage/cursors.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./storage/cursors.js")>();
+  return { ...actual, dexieCursorStore: vi.fn(actual.dexieCursorStore) };
+});
+
+type Engine = Awaited<ReturnType<typeof createEngine>>;
+
+function engine() {
+  return createEngine({
+    store: memoryStore(),
+    schema: schemaOncoLight,
+    actor: "ana" as never,
+    replica: "aparelho-1" as never,
+  });
+}
+
+const VAULT: Vault = {
+  actorId: "ana",
+  actorName: "Ana",
+  workspaceKey: "chave-fake",
+  epoch: 0,
+};
+
+function withProviders(e: Engine, vault: Vault) {
+  return ({ children }: { children: React.ReactNode }) => (
+    <EngineTestProvider engine={e}>
+      <SyncProvider vault={vault}>{children}</SyncProvider>
+    </EngineTestProvider>
+  );
+}
+
+// Fresh Response per call — a shared body can't be .json()-read twice, which a second sync cycle does.
+function stubFetchOk(): ReturnType<typeof vi.fn> {
+  const fetchMock = vi
+    .fn()
+    .mockImplementation(() => Promise.resolve(new Response("[]", { status: 200 })));
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+function readyState(vault: Vault) {
+  return { ...vault, mediadorToken: "tok-123" };
+}
+
+async function settle(result: { current: SyncState }) {
+  await waitFor(() => {
+    if (result.current.status !== "ready") throw new Error("expected ready");
+    expect(result.current.syncing).toBe(false);
+  });
+}
+
+describe("sync-context", () => {
+  beforeEach(async () => {
+    await deleteCursorDatabase();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("exposes 'not registered' when the vault carries no token", async () => {
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(await engine(), VAULT),
+    });
+
+    expect(result.current).toEqual({ status: "not-registered", pendingToPublish: 0 });
+  });
+
+  it("reports the real local backlog even when the vault carries no token", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, VAULT),
+    });
+
+    expect(result.current).toEqual({ status: "not-registered", pendingToPublish: 1 });
+  });
+
+  it("never calls fetch automatically without a token, not even on focus or online", async () => {
+    const fetchMock = stubFetchOk();
+    renderHook(() => useSyncState(), { wrapper: withProviders(await engine(), VAULT) });
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("builds the exchange and syncs automatically once the vault carries a token", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+
+    const fetchMock = stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+
+    expect(result.current.status).toBe("ready");
+    if (result.current.status !== "ready") throw new Error("unreachable");
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("/log");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer tok-123");
+  });
+
+  it("computes what is left to publish and what came back from a completed sync", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+
+    stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+
+    expect(result.current.pendingToPublish).toBe(0);
+    expect(result.current.divergences).toEqual([]);
+    expect(result.current.gaps).toEqual({});
+    expect(result.current.unreadable).toBe(0);
+    expect(result.current.lastError).toBeNull();
+  });
+
+  it("accumulates unreadable rows across sync cycles, since a skipped row is never seen again", async () => {
+    const e = await engine();
+    let getCalls = 0;
+    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Promise.resolve(new Response("ok", { status: 200 }));
+      getCalls += 1;
+      if (getCalls === 1 || getCalls === 3) {
+        return Promise.resolve(
+          new Response(JSON.stringify([{ mark: getCalls, payload: "not valid json at all" }]), {
+            status: 200,
+          }),
+        );
+      }
+      return Promise.resolve(new Response("[]", { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+    expect(result.current.unreadable).toBe(1);
+
+    const { syncNow } = result.current;
+    await act(async () => {
+      await syncNow();
+    });
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+    expect(result.current.unreadable).toBe(2);
+  });
+
+  it("still reports rows skipped by a drain that then failed on a later page", async () => {
+    const e = await engine();
+    let getCalls = 0;
+    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Promise.resolve(new Response("ok", { status: 200 }));
+      getCalls += 1;
+      if (getCalls === 1) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify([
+              { mark: 1, payload: "not valid json at all" },
+              { mark: 2, payload: "nor is this" },
+            ]),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.reject(new TypeError("Failed to fetch"));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+
+    expect(result.current.unreadable).toBe(2);
+    expect(result.current.lastError).toBe(
+      "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.",
+    );
+  });
+
+  it("keeps reporting the true backlog when publishing fails, instead of hiding it", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+
+    expect(result.current.pendingToPublish).toBe(1);
+    expect(result.current.lastError).toBe(
+      "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.",
+    );
+    expect(result.current.gaps).toBeNull();
+  });
+
+  it("recovers after cursors.read() rejects mid-cycle, instead of wedging sync forever", async () => {
+    const DEFAULT_CURSOR = { lastPublishedVV: {}, lastMark: 0 };
+    const write = vi.fn().mockResolvedValue(undefined);
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(DEFAULT_CURSOR)
+      .mockResolvedValueOnce(DEFAULT_CURSOR)
+      .mockResolvedValueOnce(DEFAULT_CURSOR)
+      .mockRejectedValueOnce(
+        new Error("DatabaseClosedError: another connection wants to delete database"),
+      )
+      .mockResolvedValue(DEFAULT_CURSOR);
+    vi.mocked(dexieCursorStore).mockReturnValueOnce({ read, write });
+
+    const fetchMock = stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(await engine(), readyState(VAULT)),
+    });
+
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+    expect(result.current.syncing).toBe(false);
+    expect(result.current.lastError).toBe(
+      "A sincronização não foi concluída. O registro continua guardado neste aparelho.",
+    );
+
+    const { syncNow } = result.current;
+    fetchMock.mockClear();
+    await act(async () => {
+      await syncNow();
+    });
+    await settle(result);
+
+    expect(fetchMock).toHaveBeenCalled();
+    if (result.current.status !== "ready") throw new Error("unreachable");
+    expect(result.current.lastError).toBeNull();
+  });
+
+  it("keeps reporting gaps as unknown, never as a confirmed empty, after a pull that never succeeded once", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(await engine(), readyState(VAULT)),
+    });
+
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+
+    expect(result.current.gaps).toBeNull();
+  });
+
+  describe("maps a sync failure to reassuring pt-BR copy, never the raw English message", () => {
+    it("a network-level failure (fetch itself rejects, no HTTP response at all)", async () => {
+      const fetchMock = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+      vi.stubGlobal("fetch", fetchMock);
+      const { result } = renderHook(() => useSyncState(), {
+        wrapper: withProviders(await engine(), readyState(VAULT)),
+      });
+
+      await settle(result);
+      if (result.current.status !== "ready") throw new Error("unreachable");
+      expect(result.current.lastError).toBe(
+        "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.",
+      );
+    });
+
+    it("a 401 or 403 response — this device's authorisation was revoked", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response("nope", { status: 401 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const { result } = renderHook(() => useSyncState(), {
+        wrapper: withProviders(await engine(), readyState(VAULT)),
+      });
+
+      await settle(result);
+      if (result.current.status !== "ready") throw new Error("unreachable");
+      expect(result.current.lastError).toBe(
+        "Este aparelho não está mais autorizado a sincronizar. Fale com quem administra o OncoLight.",
+      );
+    });
+
+    it("any 5xx response — the mediador itself failed", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response("oops", { status: 503 }));
+      vi.stubGlobal("fetch", fetchMock);
+      const { result } = renderHook(() => useSyncState(), {
+        wrapper: withProviders(await engine(), readyState(VAULT)),
+      });
+
+      await settle(result);
+      if (result.current.status !== "ready") throw new Error("unreachable");
+      expect(result.current.lastError).toBe(
+        "O mediador respondeu com erro. Nada foi perdido; a próxima tentativa envia de novo.",
+      );
+    });
+
+    it("anything else — a generic reassurance, still in pt-BR", async () => {
+      const fetchMock = vi.fn().mockRejectedValue(new SyntaxError("Unexpected token"));
+      vi.stubGlobal("fetch", fetchMock);
+      const { result } = renderHook(() => useSyncState(), {
+        wrapper: withProviders(await engine(), readyState(VAULT)),
+      });
+
+      await settle(result);
+      if (result.current.status !== "ready") throw new Error("unreachable");
+      expect(result.current.lastError).toBe(
+        "A sincronização não foi concluída. O registro continua guardado neste aparelho.",
+      );
+    });
+  });
+
+  it("updates pendingToPublish the moment a new operation is committed, without any sync running", async () => {
+    const e = await engine();
+    stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+    expect(result.current.pendingToPublish).toBe(0);
+
+    await act(async () => {
+      await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    });
+
+    expect(result.current.pendingToPublish).toBe(1);
+  });
+
+  it("updates divergences the moment the log changes, without depending on the last pull's delta", async () => {
+    const a = await engine();
+    stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(a, readyState(VAULT)),
+    });
+
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+    expect(result.current.divergences).toEqual([]);
+
+    const b = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "bruna" as never,
+      replica: "aparelho-2" as never,
+    });
+    await b.record.commit(createPatient("p1", { name: "Beatriz" }));
+    await a.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+
+    await act(async () => {
+      await a.replication.import(b.replication.export({}));
+    });
+
+    expect(result.current.divergences).toHaveLength(1);
+  });
+
+  it("does not re-scan divergences on a render the log had no part in", async () => {
+    const e = await engine();
+    stubFetchOk();
+    const spy = vi.spyOn(e.replication, "divergences");
+    const { result, rerender } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+
+    await settle(result);
+    const callsAfterSettle = spy.mock.calls.length;
+    expect(callsAfterSettle).toBeGreaterThan(0);
+
+    rerender();
+    rerender();
+
+    expect(spy.mock.calls.length).toBe(callsAfterSettle);
+  });
+
+  it("syncs again when the window regains focus", async () => {
+    const fetchMock = stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(await engine(), readyState(VAULT)),
+    });
+
+    await settle(result);
+    fetchMock.mockClear();
+
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+    });
+    await settle(result);
+
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  // focus is unreliable on an installed PWA resumed from background; visibilitychange is not.
+  it("syncs again when the page becomes visible (PWA resume)", async () => {
+    const fetchMock = stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(await engine(), readyState(VAULT)),
+    });
+
+    await settle(result);
+    fetchMock.mockClear();
+
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+    });
+    await settle(result);
+
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("does not sync on visibilitychange while the page is hidden", async () => {
+    const fetchMock = stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(await engine(), readyState(VAULT)),
+    });
+
+    await settle(result);
+    fetchMock.mockClear();
+
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("collapses focus and visibilitychange into one sync when both fire for the same resume", async () => {
+    const fetchMock = stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(await engine(), readyState(VAULT)),
+    });
+
+    await settle(result);
+    fetchMock.mockClear();
+
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+    });
+    await settle(result);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets lastError and gaps when the composed exchange changes", async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    vi.stubGlobal("fetch", fetchMock);
+    const e = await engine();
+    let currentVault = readyState(VAULT);
+
+    const { result, rerender } = renderHook(() => useSyncState(), {
+      wrapper: ({ children }: { children: React.ReactNode }) => (
+        <EngineTestProvider engine={e}>
+          <SyncProvider vault={currentVault}>{children}</SyncProvider>
+        </EngineTestProvider>
+      ),
+    });
+
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+    expect(result.current.lastError).toBe(
+      "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.",
+    );
+
+    currentVault = { ...VAULT, mediadorToken: "tok-456" };
+    act(() => {
+      rerender();
+    });
+
+    if (result.current.status !== "ready") throw new Error("unreachable");
+    expect(result.current.lastError).toBeNull();
+    expect(result.current.gaps).toBeNull();
+  });
+
+  it("syncs again when the browser reports connectivity restored", async () => {
+    const fetchMock = stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(await engine(), readyState(VAULT)),
+    });
+
+    await settle(result);
+    fetchMock.mockClear();
+
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+    });
+    await settle(result);
+
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("syncs on a standing timer while mounted, not just once", async () => {
+    vi.useFakeTimers();
+    const e = await engine();
+    const fetchMock = stubFetchOk();
+    renderHook(() => useSyncState(), { wrapper: withProviders(e, readyState(VAULT)) });
+
+    const intervalMs = 5 * 60 * 1000;
+    async function pollUntilCalled(budgetMs: number): Promise<number> {
+      let spent = 0;
+      while (fetchMock.mock.calls.length === 0 && spent < budgetMs) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10);
+        });
+        spent += 10;
+      }
+      return spent;
+    }
+
+    const mountCycleCost = await pollUntilCalled(intervalMs);
+    expect(fetchMock).toHaveBeenCalled();
+    fetchMock.mockClear();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(intervalMs - mountCycleCost - 1);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    await pollUntilCalled(1000);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("does not let two concurrent triggers publish the same pending operation twice", async () => {
+    const e = await engine();
+    const fetchMock = stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+
+    await settle(result);
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    fetchMock.mockClear();
+    if (result.current.status !== "ready") throw new Error("unreachable");
+    const { syncNow } = result.current;
+
+    await act(async () => {
+      await Promise.all([syncNow(), syncNow()]);
+    });
+
+    const publishCalls = fetchMock.mock.calls.filter(
+      ([, init]) => (init as RequestInit | undefined)?.method === "POST",
+    );
+    expect(publishCalls).toHaveLength(1);
+    const [, publishInit] = publishCalls[0] as [string, RequestInit];
+    const sent = JSON.parse(publishInit.body as string) as { opId: string }[];
+    expect(sent).toHaveLength(1);
+
+    await waitFor(() => {
+      const pullCalls = fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method !== "POST",
+      );
+      expect(pullCalls.length).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  it("reruns once after a trigger arrives mid-sync, instead of dropping it", async () => {
+    let resolveFirstGet: ((value: Response) => void) | undefined;
+    let getCalls = 0;
+    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return Promise.resolve(new Response("ok", { status: 200 }));
+      getCalls += 1;
+      if (getCalls === 1) {
+        return new Promise<Response>((resolve) => {
+          resolveFirstGet = resolve;
+        });
+      }
+      return Promise.resolve(new Response("[]", { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderHook(() => useSyncState(), { wrapper: withProviders(await engine(), readyState(VAULT)) });
+
+    while (fetchMock.mock.calls.length === 0) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+
+    window.dispatchEvent(new Event("online"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fetchMock.mockClear();
+
+    resolveFirstGet?.(new Response("[]", { status: 200 }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+  });
+
+  it("stops listening once unmounted", async () => {
+    const fetchMock = stubFetchOk();
+    const { result, unmount } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(await engine(), readyState(VAULT)),
+    });
+
+    await settle(result);
+    fetchMock.mockClear();
+    unmount();
+
+    window.dispatchEvent(new Event("online"));
+    await Promise.resolve();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("removes the focus and visibilitychange listeners, and clears the standing timer, on unmount", async () => {
+    vi.useFakeTimers();
+    const fetchMock = stubFetchOk();
+    const { unmount } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(await engine(), readyState(VAULT)),
+    });
+
+    for (let round = 0; round < 20 && fetchMock.mock.calls.length === 0; round++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+    }
+    expect(fetchMock).toHaveBeenCalled();
+
+    unmount();
+    fetchMock.mockClear();
+
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("online"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1);
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

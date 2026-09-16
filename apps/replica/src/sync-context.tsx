@@ -1,0 +1,244 @@
+import { EMPTY_VV } from "@multi-class-crdt/engine";
+import {
+  createExchange,
+  type Divergence,
+  type ExchangeDeps,
+  PullInterruptedError,
+  type PullResult,
+  type VersionVector,
+} from "@multi-class-crdt/exchange";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
+import type { Vault } from "./auth/vault.js";
+import { useReplication } from "./engine-context.js";
+import { dexieCursorStore } from "./storage/cursors.js";
+
+function mediadorBaseUrl(): string {
+  return import.meta.env.VITE_MEDIADOR_URL ?? window.location.origin;
+}
+
+const SYNC_INTERVAL_MS = 5 * 60 * 1000;
+
+// pendingToPublish and divergences are derived from the log on every render, not cached;
+// gaps is null until the first pull, and unreadable only accumulates.
+export type SyncState =
+  | { readonly status: "not-registered"; readonly pendingToPublish: number }
+  | {
+      readonly status: "ready";
+      readonly pendingToPublish: number;
+      readonly divergences: readonly Divergence[];
+      readonly gaps: Readonly<Record<string, number>> | null;
+      readonly unreadable: number;
+      readonly syncing: boolean;
+      readonly lastError: string | null;
+      readonly syncNow: () => Promise<void>;
+    };
+
+const Ctx = createContext<SyncState | undefined>(undefined);
+
+const NETWORK_FAILURE_COPY =
+  "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.";
+const UNAUTHORIZED_COPY =
+  "Este aparelho não está mais autorizado a sincronizar. Fale com quem administra o OncoLight.";
+const SERVER_ERROR_COPY =
+  "O mediador respondeu com erro. Nada foi perdido; a próxima tentativa envia de novo.";
+const GENERIC_FAILURE_COPY =
+  "A sincronização não foi concluída. O registro continua guardado neste aparelho.";
+
+function copyForFailure(err: unknown): string {
+  // Classifies by the underlying cause, not the PullInterruptedError wrapper.
+  const failure = err instanceof PullInterruptedError ? err.cause : err;
+  const raw = failure instanceof Error ? failure.message : String(failure);
+  console.error("sync-context: sync attempt failed —", raw);
+
+  const status = Number(/status (\d+)/.exec(raw)?.[1]);
+  if (status === 401 || status === 403) return UNAUTHORIZED_COPY;
+  if (status >= 500) return SERVER_ERROR_COPY;
+  if (failure instanceof TypeError) return NETWORK_FAILURE_COPY;
+  return GENERIC_FAILURE_COPY;
+}
+
+// Composition root for src/storage/, alongside engine-context.tsx.
+// Syncs on mount, focus, visibilitychange, online, and a 5-minute timer; online reflects interface state, not reachability.
+export function SyncProvider({
+  vault,
+  children,
+}: {
+  readonly vault: Vault;
+  readonly children: ReactNode;
+}) {
+  const replication = useReplication();
+  const token = vault.mediadorToken;
+
+  // Skips building the exchange without a token, to avoid a 401 loop.
+  const composed = useMemo(() => {
+    if (!token) return undefined;
+    const cursors = dexieCursorStore();
+    const deps: ExchangeDeps = { replication, cursors, token, baseUrl: mediadorBaseUrl() };
+    return { exchange: createExchange(deps), cursors };
+  }, [replication, token]);
+
+  // Starts at EMPTY_VV so pendingToPublish over-counts rather than risking a false "everything sent".
+  const [lastPublishedVV, setLastPublishedVV] = useState<VersionVector>(EMPTY_VV);
+
+  useEffect(() => {
+    if (!composed) {
+      setLastPublishedVV(EMPTY_VV);
+      return;
+    }
+    let alive = true;
+    composed.cursors.read().then((cursor) => {
+      if (alive) setLastPublishedVV(cursor.lastPublishedVV);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [composed]);
+
+  // Bumped on every commit/import, since divergences() scans the whole log and is memoized on this counter.
+  const [logVersion, bumpLogVersion] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => replication.subscribe(bumpLogVersion), [replication]);
+
+  const pendingToPublish = replication.export(lastPublishedVV).length;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: logVersion invalidates the memo; not read directly.
+  const divergences = useMemo(() => replication.divergences(), [replication, logVersion]);
+
+  const [gaps, setGaps] = useState<Readonly<Record<string, number>> | null>(null);
+  const [unreadable, setUnreadable] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+  const [lastError, setLastError] = useState<string | null>(null);
+  // Guards against overlapping cycles — focus and the timer can fire in the same tick.
+  const inFlight = useRef(false);
+  // Queues one rerun if a trigger arrives mid-cycle, instead of dropping it.
+  const rerunRequested = useRef(false);
+  const mounted = useRef(true);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: resets state on a new vault; composed is the trigger, not read.
+  useEffect(() => {
+    setGaps(null);
+    setLastError(null);
+    setUnreadable(0);
+  }, [composed]);
+
+  const syncNow = useCallback(async () => {
+    if (!composed) return;
+    if (inFlight.current) {
+      rerunRequested.current = true;
+      return;
+    }
+    inFlight.current = true;
+    setSyncing(true);
+    let sawError: string | null = null;
+    let pulled: PullResult | undefined;
+    // Kept separately from pulled: a partial drain already persisted cursor advances, so skipped rows must survive even if pulled is undefined.
+    let skippedRows = 0;
+    // The cursor read can also reject (Dexie version-change races, private-browsing IndexedDB failures).
+    let cursor: { readonly lastPublishedVV: VersionVector; readonly lastMark: number } | undefined;
+    try {
+      await composed.exchange.publish();
+    } catch (err) {
+      sawError = copyForFailure(err);
+    }
+    try {
+      pulled = await composed.exchange.requestSince();
+      skippedRows = pulled.unreadable;
+    } catch (err) {
+      if (err instanceof PullInterruptedError) skippedRows = err.partial.unreadable;
+      sawError = sawError ?? copyForFailure(err);
+    }
+    try {
+      cursor = await composed.cursors.read();
+    } catch (err) {
+      sawError = sawError ?? copyForFailure(err);
+    }
+    inFlight.current = false;
+    const shouldRerun = rerunRequested.current;
+    rerunRequested.current = false;
+    if (!mounted.current) return;
+    if (cursor) setLastPublishedVV(cursor.lastPublishedVV);
+    // Only set on a completed pull; collapsing to {} on failure would read as "checked".
+    if (pulled) setGaps(pulled.gaps);
+    // Accumulates — a skipped row can't be recovered by a later clean pull.
+    if (skippedRows > 0) setUnreadable((n) => n + skippedRows);
+    setLastError(sawError);
+    setSyncing(false);
+    if (shouldRerun) void syncNow();
+  }, [composed]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!composed) return;
+    void syncNow();
+    // visibilitychange fires reliably on an installed PWA resuming from background; focus alone can miss it.
+    let lastWokenAt = 0;
+    function wake() {
+      const now = Date.now();
+      if (now - lastWokenAt < 1000) return;
+      lastWokenAt = now;
+      void syncNow();
+    }
+    const onFocus = () => wake();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") wake();
+    };
+    const onOnline = () => void syncNow();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", onOnline);
+    const timer = window.setInterval(() => void syncNow(), SYNC_INTERVAL_MS);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", onOnline);
+      window.clearInterval(timer);
+    };
+  }, [composed, syncNow]);
+
+  const state = useMemo<SyncState>(() => {
+    if (!composed) return { status: "not-registered", pendingToPublish };
+    return {
+      status: "ready",
+      pendingToPublish,
+      divergences,
+      gaps,
+      unreadable,
+      syncing,
+      lastError,
+      syncNow,
+    };
+  }, [composed, pendingToPublish, divergences, gaps, unreadable, syncing, lastError, syncNow]);
+
+  return <Ctx.Provider value={state}>{children}</Ctx.Provider>;
+}
+
+export function useSyncState(): SyncState {
+  const s = useContext(Ctx);
+  if (!s) throw new Error("useSyncState must be used within SyncProvider");
+  return s;
+}
+
+// Injects a precomputed SyncState directly, skipping composition — mirrors EngineTestProvider.
+export function SyncTestProvider({
+  state,
+  children,
+}: {
+  readonly state: SyncState;
+  readonly children: ReactNode;
+}) {
+  return <Ctx.Provider value={state}>{children}</Ctx.Provider>;
+}
