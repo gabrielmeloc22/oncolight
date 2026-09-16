@@ -1,0 +1,88 @@
+import { amend, createEngine, event, memoryStore } from "@multi-class-crdt/engine";
+import { createPatient, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router";
+import { describe, expect, it } from "vitest";
+import { EngineTestProvider } from "../../engine-context.js";
+import { PatientAudit } from "./PatientAudit.js";
+
+type Engine = Awaited<ReturnType<typeof createEngine>>;
+
+function engine() {
+  return createEngine({
+    store: memoryStore(),
+    schema: schemaOncoLight,
+    actor: "ana" as never,
+    replica: "aparelho-1" as never,
+  });
+}
+
+function mount(e: Engine) {
+  render(
+    <MemoryRouter initialEntries={["/patients/p1/history"]}>
+      <EngineTestProvider engine={e}>
+        <Routes>
+          <Route path="/patients/:id/history" element={<PatientAudit />} />
+        </Routes>
+      </EngineTestProvider>
+    </MemoryRouter>,
+  );
+}
+
+describe("PatientAudit", () => {
+  it("says so when the patient does not exist", async () => {
+    mount(await engine());
+    expect(screen.getByText("Paciente não encontrado.")).toBeDefined();
+  });
+
+  it("lists operations from the patient's scope, with author and device on every entry", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+    mount(e);
+
+    expect(screen.getByText("Ana Beatriz")).toBeDefined();
+    expect(screen.getByText("Registro de sessão incluído")).toBeDefined();
+    expect(screen.getByText("Dado cadastral de paciente atualizado")).toBeDefined();
+    expect(screen.getAllByText(/ana · Aparelho aparelho-1/).length).toBe(2);
+  });
+
+  it("shows a retracted entry struck through, never absent", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+    const sessionOp = e.replication.export({}).find((op) => op.entity.kind === "session");
+    if (!sessionOp) throw new Error("expected the session event to be in the log");
+    await e.record.commit([
+      amend({ kind: "session", id: "s1" }, "p1", sessionOp.id, {
+        retracts: { reason: "Sessão registrada no paciente errado." },
+      }),
+    ]);
+    mount(e);
+
+    const original = screen.getByText("Registro de sessão incluído");
+    expect(original.className).toMatch(/line-through/);
+    expect(screen.getByText("Retratado")).toBeDefined();
+    expect(
+      screen.getByText("Retratação do registro de sessão: Sessão registrada no paciente errado."),
+    ).toBeDefined();
+  });
+
+  it("nests a correction under the entry it corrects", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+    const sessionOp = e.replication.export({}).find((op) => op.entity.kind === "session");
+    if (!sessionOp) throw new Error("expected the session event to be in the log");
+    await e.record.commit([
+      amend({ kind: "session", id: "s1" }, "p1", sessionOp.id, {
+        replaces: { date: "2026-09-02" },
+      }),
+    ]);
+    mount(e);
+
+    const original = screen.getByText("Registro de sessão incluído");
+    const correction = screen.getByText("Correção do registro de sessão");
+    expect(original.closest("li")?.contains(correction)).toBe(true);
+  });
+});
