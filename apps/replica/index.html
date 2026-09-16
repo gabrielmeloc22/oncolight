@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <!--
+      Deliberately no `maximum-scale=1` / `user-scalable=no`. On iOS they do
+      not cleanly block the gesture: the pinch still starts, the visual
+      viewport desyncs from the layout viewport, and the page then pans
+      instead of scrolling until it is zoomed back out or reloaded. Trading
+      a working scroll for a suppressed gesture is a bad deal on a screen
+      someone uses one-handed at a bedside.
+
+      The zoom that actually got in the way — the viewport jumping on every
+      field focus — is fixed at its root in theme.css by keeping form
+      controls at 16px, and that fix works in a tab as well as installed.
+    -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#7C5CC4" />
+    <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icons/icon-512.png" />
+    <title>OncoLight</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

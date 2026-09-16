@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-50: #f5f1fc;
+  --color-brand-100: #ebe3f9;
+  --color-brand-200: #e4dbf7;
+  --color-brand-400: #9d84d6;
+  --color-brand-500: #7c5cc4;
+  --color-brand-600: #6a4bb0;
+  --color-brand-700: #5b3f9e;
+
+  /* Patient status. Deliberately outside the brand ramp:
+     these must not get swept up by a global recolor.
+     Treatment green: darkened from the original #0f9d58, which read at
+     3.51:1 on white — below WCAG AA's 4.5:1 for the 12px status pill this
+     renders as. #047857 (emerald-700) holds the same hue at 5.48:1. */
+  --color-status-treatment: #047857;
+  /* Coincidence: same value as --color-text-muted. Do not unify, the
+     two tokens must stay independent. */
+  --color-status-completed: #64748b;
+  --color-status-deceased: #7c2d12;
+  /* Not a clinical situation: what a patient gets when this replica cannot
+     resolve the status recorded for them (`statusOf`, schema-oncolight).
+     Amber-700 reads at 5.02:1 on white, so the 12px pill it renders as
+     clears WCAG AA like the three above. */
+  --color-status-unresolved: #b45309;
+
+  --color-surface: #ffffff;
+  --color-surface-muted: #f8fafc;
+  --color-border: #e2e8f0;
+  --color-text: #0f172a;
+  --color-text-muted: #64748b;
+
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+
+  --radius-card: 1rem;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  font-family: var(--font-sans);
+  color: var(--color-text);
+}
+
+/*
+ * iOS Safari zooms the viewport whenever a focused control renders below
+ * 16px, and does not zoom back out afterwards. Every field here sits inside
+ * a `text-sm` label, so they inherited 14px and every tap on an input threw
+ * the layout off. This is the fix at the root: the viewport lock in
+ * index.html only suppresses the symptom, and does nothing in a browser tab
+ * on iOS, where `user-scalable=no` is deliberately ignored.
+ */
+input,
+select,
+textarea {
+  font-size: 16px;
+}
+
+/*
+ * Removes the double-tap-to-zoom gesture, and with it the ~300ms delay the
+ * browser holds every tap for while waiting to see whether a second one is
+ * coming. Buttons stop feeling laggy at the bedside.
+ */
+button,
+input,
+select,
+textarea,
+a,
+[role="button"] {
+  touch-action: manipulation;
+}
