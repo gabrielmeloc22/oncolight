@@ -1,0 +1,53 @@
+import { useState } from "react";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import type { Vault } from "../auth/vault.js";
+import { EngineProvider } from "../engine-context.js";
+import { SyncProvider } from "../sync-context.js";
+import { Shell } from "./Shell.js";
+import { About } from "./screens/About.js";
+import { Article } from "./screens/Article.js";
+import { Attachments } from "./screens/Attachments.js";
+import { DevSeed } from "./screens/DevSeed.js";
+import { Education } from "./screens/Education.js";
+import { Home } from "./screens/Home.js";
+import { Login } from "./screens/Login.js";
+import { PatientAudit } from "./screens/PatientAudit.js";
+import { PatientForm } from "./screens/PatientForm.js";
+import { PatientList } from "./screens/PatientList.js";
+import { PatientProfile } from "./screens/PatientProfile.js";
+import { SessionForm } from "./screens/SessionForm.js";
+import { SyncStatus } from "./screens/SyncStatus.js";
+
+export function App() {
+  const [vault, setVault] = useState<Vault>();
+  if (!vault) return <Login onLogin={setVault} />;
+
+  return (
+    <EngineProvider vault={vault}>
+      <SyncProvider vault={vault}>
+        <BrowserRouter>
+          <Routes>
+            <Route element={<Shell />}>
+              <Route index element={<Home actorName={vault.actorName} />} />
+              <Route path="patients" element={<PatientList />} />
+              <Route path="patients/new" element={<PatientForm />} />
+              <Route path="patients/:id/edit" element={<PatientForm />} />
+              <Route path="patients/:id" element={<PatientProfile />} />
+              <Route path="patients/:id/history" element={<PatientAudit />} />
+              <Route path="patients/:id/sessions/new" element={<SessionForm />} />
+              <Route path="patients/:id/sessions/:sessionId" element={<SessionForm />} />
+              <Route path="education" element={<Education />} />
+              <Route path="education/:slug" element={<Article />} />
+              <Route path="attachments" element={<Attachments />} />
+              <Route path="sync" element={<SyncStatus />} />
+              <Route path="about" element={<About />} />
+              {/* Development-only — never reachable in a production build. */}
+              {import.meta.env.DEV && <Route path="dev/seed" element={<DevSeed />} />}
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </SyncProvider>
+    </EngineProvider>
+  );
+}
