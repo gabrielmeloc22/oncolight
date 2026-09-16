@@ -1,0 +1,212 @@
+import {
+  ageAt,
+  changeStatus,
+  patientProfile,
+  sessionList,
+} from "@multi-class-crdt/schema-oncolight";
+import { Plus } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Link, useParams } from "react-router";
+import { useProjection, useRecord } from "../../engine-context.js";
+import { BackLink } from "../BackLink.js";
+
+/** dd/mm from an ISO date, without dragging a locale into the render. */
+function shortDate(iso: string): string {
+  const [, m, d] = iso.split("-");
+  return m && d ? `${d}/${m}` : iso;
+}
+
+/** One label per status `patientProfile` can project, including `unresolved` — an operation this replica can't read. */
+const STATUS_LABELS: Record<string, string> = {
+  in_treatment: "Em tratamento",
+  completed: "Tratamento finalizado",
+  deceased: "Óbito registrado",
+  unresolved: "Situação não reconhecida",
+};
+
+const DISPLAYED_FIELDS = [
+  { field: "recordNumber", label: "Prontuário" },
+  { field: "region", label: "Região" },
+  { field: "city", label: "Município" },
+  { field: "treatment", label: "Tratamento" },
+  { field: "companion", label: "Acompanhante" },
+  { field: "contact", label: "Contato" },
+] as const;
+
+export function PatientProfile() {
+  const { id = "" } = useParams();
+  const record = useRecord();
+  const patient = useProjection(patientProfile(id));
+  const recordedSessions = useProjection(sessionList(id));
+  const [confirmingDeath, setConfirmingDeath] = useState(false);
+  const today = useMemo(() => new Date(), []);
+
+  if (!patient) return <p className="p-6 text-text-muted">Paciente não encontrado.</p>;
+
+  const age = ageAt(patient.birthDate, today);
+  const terminal = patient.status === "deceased";
+  // Display ordering, over the session's own clinical date — never merge ordering.
+  const sessions = [...recordedSessions].sort((a, b) => b.date.localeCompare(a.date));
+  const latest = sessions[0];
+
+  return (
+    <div>
+      <header className="rounded-b-3xl bg-gradient-to-br from-brand-400 via-brand-500 to-brand-700 p-5 pt-14 text-white">
+        <BackLink to="/patients" label="Voltar para a lista de pacientes" onBrand />
+        <div className="flex items-center gap-3">
+          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/20 font-display text-xl">
+            {patient.name.trim().charAt(0).toUpperCase() || "?"}
+          </span>
+          <div className="min-w-0">
+            <h1 className="truncate font-display text-2xl">{patient.name}</h1>
+            <p className="text-sm opacity-90">
+              {age !== undefined ? `${age} anos · ` : ""}
+              {patient.diagnosis}
+            </p>
+          </div>
+        </div>
+
+        {/* Three chips, each derived from the log, never stored. */}
+        <div className="mt-4 grid grid-cols-3 gap-2">
+          <div className="rounded-card bg-white/15 p-3">
+            <p className="text-xs opacity-90">Sessões</p>
+            <p className="text-xl">{patient.sessions}</p>
+          </div>
+          <div className="rounded-card bg-white/15 p-3">
+            <p className="text-xs opacity-90">Mucosite</p>
+            <p className="text-xl">
+              {latest?.mucositisGrade !== undefined ? `Grau ${latest.mucositisGrade}` : "—"}
+            </p>
+          </div>
+          <div className="rounded-card bg-white/15 p-3">
+            <p className="text-xs opacity-90">Última sessão</p>
+            <p className="text-xl">{latest ? shortDate(latest.date) : "—"}</p>
+          </div>
+        </div>
+        <Link
+          to={`/patients/${id}/sessions/new`}
+          className="mt-3 inline-flex items-center gap-1 rounded-full bg-white/20 px-3 py-1.5 text-xs text-white"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden />
+          Nova sessão
+        </Link>
+      </header>
+
+      <section className="space-y-3 p-4">
+        <div className="rounded-card border border-border bg-surface p-4">
+          <h2 className="mb-3 text-sm text-text-muted">Identificação</h2>
+          <dl className="space-y-2">
+            {DISPLAYED_FIELDS.map(({ field, label }) => (
+              <div key={field} className="flex justify-between gap-4 text-sm">
+                <dt className="text-text-muted">{label}</dt>
+                <dd className="text-right">{String(patient[field] ?? "-")}</dd>
+              </div>
+            ))}
+          </dl>
+          <Link to={`/patients/${id}/edit`} className="mt-4 block text-sm text-brand-600">
+            Editar dados
+          </Link>
+        </div>
+
+        <div className="rounded-card border border-border bg-surface p-4">
+          <h2 className="mb-3 text-sm text-text-muted">Situação</h2>
+
+          <p className="mb-3 text-sm">{STATUS_LABELS[patient.status] ?? patient.status}</p>
+
+          {patient.status === "unresolved" && (
+            <p className="mb-3 text-sm text-text-muted">
+              Este aparelho não reconhece a situação registrada para este paciente — ela pode ter
+              sido gravada por outra versão do aplicativo. Nenhuma situação é assumida no lugar
+              dela.
+            </p>
+          )}
+
+          {terminal ? (
+            // The absorbing state guarantees no later status write displaces it, on any device, but the operation can still be retracted.
+            <p className="text-sm text-text-muted">
+              Nenhuma outra situação registrada depois altera isto, em nenhum aparelho. Corrigir um
+              registro equivocado exige uma retratação, que fica visível no histórico.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {patient.status === "in_treatment" && (
+                <Action
+                  label="Registrar alta"
+                  onClick={() => record.commit(changeStatus(id, "completed"))}
+                />
+              )}
+              {patient.status === "completed" && (
+                <Action
+                  label="Registrar recidiva"
+                  onClick={() => record.commit(changeStatus(id, "in_treatment"))}
+                />
+              )}
+
+              {confirmingDeath ? (
+                <div className="rounded-xl border border-status-deceased/30 bg-status-deceased/5 p-3">
+                  <p className="mb-3 text-sm">
+                    Registrar óbito <strong>prevalece</strong> sobre qualquer situação anotada
+                    depois, em qualquer aparelho. Um registro equivocado só se corrige por
+                    retratação, que fica visível no histórico.
+                  </p>
+                  <Action
+                    label="Confirmar óbito"
+                    onClick={() => record.commit(changeStatus(id, "deceased"))}
+                  />
+                </div>
+              ) : (
+                <Action label="Registrar óbito" onClick={() => setConfirmingDeath(true)} />
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-card border border-border bg-surface p-4">
+          <h2 className="mb-3 text-sm text-text-muted">Sessões registradas</h2>
+          {sessions.length === 0 ? (
+            <p className="text-sm text-text-muted">Nenhuma sessão registrada.</p>
+          ) : (
+            <ul className="space-y-2">
+              {sessions.map((session) => (
+                <li key={session.id}>
+                  {/* The only way into the correction screen — everything on this row is derived, nothing stored. */}
+                  <Link
+                    to={`/patients/${id}/sessions/${session.id}`}
+                    className="flex justify-between gap-4 text-sm text-text"
+                  >
+                    <span>{session.date || "Sem data"}</span>
+                    <span className="text-right text-text-muted">
+                      {session.mucositisGrade !== undefined
+                        ? `Grau ${session.mucositisGrade}`
+                        : "Grau não registrado"}
+                      {" - "}
+                      {session.applicationCount === 1
+                        ? "1 sítio"
+                        : `${session.applicationCount} sítios`}
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <Link to={`/patients/${id}/history`} className="block text-center text-sm text-brand-600">
+          Ver histórico de alterações
+        </Link>
+      </section>
+    </div>
+  );
+}
+
+function Action({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="h-11 w-full rounded-xl border border-border text-sm"
+    >
+      {label}
+    </button>
+  );
+}

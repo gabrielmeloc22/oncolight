@@ -1,0 +1,146 @@
+import { attribute, createEngine, memoryStore } from "@multi-class-crdt/engine";
+import {
+  blankSessionDraft,
+  changeStatus,
+  createPatient,
+  patientProfile,
+  recordSession,
+  schemaOncoLight,
+} from "@multi-class-crdt/schema-oncolight";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router";
+import { describe, expect, it } from "vitest";
+import { EngineTestProvider } from "../../engine-context.js";
+import { PatientProfile } from "./PatientProfile.js";
+
+type Engine = Awaited<ReturnType<typeof createEngine>>;
+
+async function recordSessionOn(e: Engine, date: string): Promise<string> {
+  const base = blankSessionDraft();
+  const drafts = recordSession("p1", { ...base, header: { ...base.header, date } });
+  await e.record.commit(drafts);
+  const session = drafts.find((d) => d.entity.kind === "session");
+  if (!session) throw new Error("recordSession emitted no session event");
+  return session.entity.id;
+}
+
+async function mount(
+  status: "in_treatment" | "completed" | "deceased" | "unresolved",
+  seed?: (e: Engine) => Promise<void>,
+) {
+  const e = await createEngine({
+    store: memoryStore(),
+    schema: schemaOncoLight,
+    actor: "ana" as never,
+    replica: "a" as never,
+  });
+  await e.record.commit(createPatient("p1", { name: "Ana Beatriz", diagnosis: "LLA" }));
+  // "unresolved" isn't a real Status — a raw operation simulates a value written by a schema version this replica doesn't declare.
+  await e.record.commit(
+    status === "unresolved"
+      ? [attribute({ kind: "patient", id: "p1" }, "p1", "status", "em_remissao")]
+      : changeStatus("p1", status),
+  );
+  if (seed) await seed(e);
+  render(
+    <MemoryRouter initialEntries={["/patients/p1"]}>
+      <EngineTestProvider engine={e}>
+        <Routes>
+          <Route path="/patients/:id" element={<PatientProfile />} />
+        </Routes>
+      </EngineTestProvider>
+    </MemoryRouter>,
+  );
+  return e;
+}
+
+describe("PatientProfile", () => {
+  it("shows the projected attributes", async () => {
+    await mount("in_treatment");
+    expect(screen.getByRole("heading", { name: "Ana Beatriz" })).toBeDefined();
+    expect(screen.getByText("LLA")).toBeDefined();
+  });
+
+  it("names the current situation, so it is not inferable only from the buttons", async () => {
+    await mount("completed");
+    expect(screen.getByText("Tratamento finalizado")).toBeDefined();
+  });
+
+  it("says plainly when it cannot read the recorded situation", async () => {
+    await mount("unresolved");
+    expect(screen.getByText("Situação não reconhecida")).toBeDefined();
+    expect(screen.getByText(/não reconhece a situação registrada/)).toBeDefined();
+    expect(screen.queryByText("Em tratamento")).toBeNull();
+  });
+
+  it("allows relapse: completed goes back to in treatment", async () => {
+    const e = await mount("completed");
+    await userEvent.click(screen.getByRole("button", { name: "Registrar recidiva" }));
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
+  });
+
+  it("recording death requires confirmation, because it is irreversible", async () => {
+    const e = await mount("in_treatment");
+    await userEvent.click(screen.getByRole("button", { name: "Registrar óbito" }));
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar óbito" }));
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("deceased");
+  });
+
+  it("allows recording death from completed, not only from in_treatment", async () => {
+    const e = await mount("completed");
+    await userEvent.click(screen.getByRole("button", { name: "Registrar óbito" }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar óbito" }));
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("deceased");
+  });
+
+  // The absorbing state stops a later write from displacing this, but the operation can still be retracted.
+  it("once deceased, no action changes the status, and says what that means", async () => {
+    await mount("deceased");
+    expect(screen.queryByRole("button", { name: /Registrar/ })).toBeNull();
+    const note = screen.getByText(/Nenhuma outra situação registrada depois/);
+    expect(note.textContent).toContain("retratação");
+    expect(note.textContent).toContain("histórico");
+    expect(screen.queryByText(/não pode ser alterada/i)).toBeNull();
+  });
+
+  it("says so when no session has been recorded yet", async () => {
+    await mount("in_treatment");
+    expect(screen.getByText("Nenhuma sessão registrada.")).toBeDefined();
+  });
+
+  it("lists recorded sessions, newest first, each linking to its own edit route", async () => {
+    const ids: string[] = [];
+    await mount("in_treatment", async (e) => {
+      ids.push(await recordSessionOn(e, "2026-09-01"));
+      ids.push(await recordSessionOn(e, "2026-09-05"));
+    });
+
+    const links = screen.getAllByRole("link", { name: /2026-09-/ });
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      `/patients/p1/sessions/${ids[1]}`,
+      `/patients/p1/sessions/${ids[0]}`,
+    ]);
+  });
+});
+
+describe("PatientProfile copy", () => {
+  it("spells the section headings with their accents", async () => {
+    await mount("in_treatment");
+    expect(screen.getByText("Identificação")).toBeDefined();
+    expect(screen.getByText("Situação")).toBeDefined();
+    expect(screen.getByText("Sessões registradas")).toBeDefined();
+    expect(screen.getByText("Sessões")).toBeDefined();
+    expect(screen.getByText("Última sessão")).toBeDefined();
+  });
+
+  it("spells the irreversibility warning with its accents", async () => {
+    await mount("in_treatment");
+    await userEvent.click(screen.getByRole("button", { name: "Registrar óbito" }));
+    const warning = screen.getByText(/Registrar óbito/);
+    expect(warning.textContent).toContain("prevalece");
+    expect(warning.textContent).toContain("retratação");
+    expect(warning.textContent).toContain("histórico");
+  });
+});
