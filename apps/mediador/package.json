@@ -1,0 +1,24 @@
+{
+  "name": "@multi-class-crdt/mediador",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/server.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.0.3"
+  },
+  "devDependencies": {
+    "@multi-class-crdt/engine": "workspace:*",
+    "@multi-class-crdt/exchange": "workspace:*",
+    "@multi-class-crdt/schema-oncolight": "workspace:*",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

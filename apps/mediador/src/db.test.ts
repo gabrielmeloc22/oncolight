@@ -1,0 +1,189 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, describe, expect, it } from "vitest";
+import { openDb } from "./db.js";
+
+/** Storage never interprets a payload; rows come back by `mark` — arrival
+ * order, not a causal order. */
+
+describe("openDb", () => {
+  describe("startup", () => {
+    const dirs: string[] = [];
+
+    afterEach(() => {
+      for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("turns on WAL journal mode, not the default that blocks readers during a write", () => {
+      // ":memory:" has no journal; a real file on disk is needed to observe WAL.
+      const dir = mkdtempSync(join(tmpdir(), "oncolight-mediador-"));
+      dirs.push(dir);
+      const dbPath = join(dir, "oncolight.db");
+
+      openDb(dbPath);
+
+      const raw = new Database(dbPath);
+      expect(raw.pragma("journal_mode", { simple: true })).toBe("wal");
+      raw.close();
+    });
+
+    it("creates the database file at the given path", () => {
+      const dir = mkdtempSync(join(tmpdir(), "oncolight-mediador-"));
+      dirs.push(dir);
+      const dbPath = join(dir, "oncolight.db");
+
+      openDb(dbPath);
+
+      expect(existsSync(dbPath)).toBe(true);
+    });
+  });
+
+  describe("append / since — the opaque, append-only log", () => {
+    it("assigns a monotonically increasing mark", () => {
+      const db = openDb(":memory:");
+
+      db.append("op-1", "payload-1");
+      db.append("op-2", "payload-2");
+      db.append("op-3", "payload-3");
+
+      const rows = db.since(0, 10);
+
+      expect(rows.map((row) => row.mark)).toEqual([1, 2, 3]);
+    });
+
+    it("republishing the same operation id does not duplicate it", () => {
+      const db = openDb(":memory:");
+
+      const first = db.append("op-1", "payload-1");
+      const second = db.append("op-1", "payload-1");
+
+      expect(first.inserted).toBe(true);
+      expect(second.inserted).toBe(false);
+      expect(db.since(0, 10)).toEqual([{ mark: 1, payload: "payload-1" }]);
+    });
+
+    it("refuses a repeated operation id even if the payload sent along with it differs", () => {
+      const db = openDb(":memory:");
+
+      db.append("op-1", "payload-1");
+      const second = db.append("op-1", "a-different-payload");
+
+      expect(second.inserted).toBe(false);
+      expect(db.since(0, 10)).toEqual([{ mark: 1, payload: "payload-1" }]);
+    });
+
+    it("returns only what is above the mark", () => {
+      const db = openDb(":memory:");
+
+      db.append("op-1", "payload-1");
+      db.append("op-2", "payload-2");
+      db.append("op-3", "payload-3");
+
+      const rows = db.since(1, 10);
+
+      expect(rows).toEqual([
+        { mark: 2, payload: "payload-2" },
+        { mark: 3, payload: "payload-3" },
+      ]);
+    });
+
+    it("caps how many rows come back at the given limit", () => {
+      const db = openDb(":memory:");
+
+      for (const opId of ["op-1", "op-2", "op-3", "op-4", "op-5"]) {
+        db.append(opId, `payload-${opId}`);
+      }
+
+      const rows = db.since(0, 2);
+
+      expect(rows.map((row) => row.mark)).toEqual([1, 2]);
+    });
+
+    it("returns nothing above the current mark", () => {
+      const db = openDb(":memory:");
+
+      db.append("op-1", "payload-1");
+
+      expect(db.since(1, 10)).toEqual([]);
+    });
+  });
+
+  describe("registerReplica / replicaCount / replicaForToken — derived lockdown", () => {
+    it("starts with no replica registered", () => {
+      const db = openDb(":memory:");
+
+      expect(db.replicaCount()).toBe(0);
+    });
+
+    it("registers the first replica and refuses the second", () => {
+      const db = openDb(":memory:");
+
+      const first = db.registerReplica("replica-a", "hash-a");
+      const second = db.registerReplica("replica-b", "hash-b");
+
+      expect(first.ok).toBe(true);
+      expect(second.ok).toBe(false);
+      expect(db.replicaCount()).toBe(1);
+    });
+
+    it("looks up the registered replica by its token hash", () => {
+      const db = openDb(":memory:");
+
+      db.registerReplica("replica-a", "hash-a");
+
+      expect(db.replicaForToken("hash-a")).toBe("replica-a");
+    });
+
+    it("returns undefined for a token hash that was never registered", () => {
+      const db = openDb(":memory:");
+
+      db.registerReplica("replica-a", "hash-a");
+
+      expect(db.replicaForToken("unknown-hash")).toBeUndefined();
+    });
+  });
+
+  describe("allowReopen — the ONCOLIGHT_REOPEN_SIGNUP escape hatch", () => {
+    it("refuses a second replica exactly as before when allowReopen is left unset", () => {
+      const db = openDb(":memory:");
+
+      db.registerReplica("replica-a", "hash-a");
+      const second = db.registerReplica("replica-b", "hash-b");
+
+      expect(second.ok).toBe(false);
+      expect(db.replicaCount()).toBe(1);
+    });
+
+    it("admits one further replica when opened with allowReopen, despite an existing one", () => {
+      const db = openDb(":memory:", { allowReopen: true });
+
+      db.registerReplica("replica-a", "hash-a");
+      const second = db.registerReplica("replica-b", "hash-b");
+
+      expect(second.ok).toBe(true);
+      expect(db.replicaCount()).toBe(2);
+    });
+
+    it("still refuses a third replica, even with allowReopen, within the same boot", () => {
+      const db = openDb(":memory:", { allowReopen: true });
+
+      db.registerReplica("replica-a", "hash-a");
+      db.registerReplica("replica-b", "hash-b");
+      const third = db.registerReplica("replica-c", "hash-c");
+
+      expect(third.ok).toBe(false);
+      expect(db.replicaCount()).toBe(2);
+    });
+
+    it("registers a first replica normally when opened with allowReopen and none exist yet", () => {
+      const db = openDb(":memory:", { allowReopen: true });
+
+      const first = db.registerReplica("replica-a", "hash-a");
+
+      expect(first.ok).toBe(true);
+      expect(db.replicaCount()).toBe(1);
+    });
+  });
+});
