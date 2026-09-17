@@ -24,7 +24,13 @@ import {
   recordSession,
   type SessionDraft,
 } from "./intents.js";
-import { divergenceReview, patientAudit, patientList, patientProfile } from "./projections.js";
+import {
+  divergenceReview,
+  patientAudit,
+  patientList,
+  patientProfile,
+  recentSessions,
+} from "./projections.js";
 import { schemaOncoLight } from "./schema.js";
 
 // Node globals this package's ES2022 lib does not declare.
@@ -233,6 +239,9 @@ async function measure(snapshot: Snapshot, skip: ReadonlySet<string>): Promise<R
   row.patientAudit = each(patientAudit);
 
   row.patientList = timed(() => engine.record.select(patientList).get());
+  if (!skip.has("recentSessions")) {
+    row.recentSessions = timed(() => engine.record.select(recentSessions).get());
+  }
   if (!skip.has("divergenceReview")) {
     row.divergenceReview = timed(() => engine.record.select(divergenceReview).get());
   }
@@ -284,6 +293,7 @@ const METRICS = [
   ["patientProfile", "`patientProfile(id)` — single entity"],
   ["patientAudit", "`patientAudit(id)` — single entity"],
   ["patientList", "`patientList` — whole log"],
+  ["recentSessions", "`recentSessions` — whole log"],
   ["divergenceReview", "`divergenceReview` — whole log"],
   ["divergences", "`replication.divergences()` — whole log"],
 ] as const;

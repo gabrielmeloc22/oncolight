@@ -103,15 +103,19 @@ export type RecentSession = {
 export const recentSessions: Projection<RecentSession[]> = {
   name: "recentSessions",
   fold(ops, schema) {
-    const sessions = entitiesOf(ops, "patient").flatMap((ref) => {
-      const name = text(attributesOf(ops, ref, schema).name);
-      return eventsOf(ops, "session", ref.id).map((session) => ({
-        id: session.entity.id,
-        patientId: ref.id,
-        patientName: name,
-        date: text((session.payload as unknown as SessionPayload).date),
-      }));
-    });
+    // Whole-log by design (every patient, not one), but a session's scope is its own
+    // patient's id, so grouping once replaces a per-patient scan of the whole log.
+    const sessions = [...groupByScope(ops).values()].flatMap((bucket) =>
+      entitiesOf(bucket, "patient").flatMap((ref) => {
+        const name = text(attributesOf(bucket, ref, schema).name);
+        return eventsOf(bucket, "session", ref.id).map((session) => ({
+          id: session.entity.id,
+          patientId: ref.id,
+          patientName: name,
+          date: text((session.payload as unknown as SessionPayload).date),
+        }));
+      }),
+    );
     return sessions.sort(
       (x, y) => y.date.localeCompare(x.date) || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0),
     );
