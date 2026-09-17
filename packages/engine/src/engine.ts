@@ -6,12 +6,14 @@ import {
   type OpId,
   type ReplicaId,
   sameEntity,
+  type Scope,
 } from "./ids.js";
 import type { Op, OpDraft } from "./op.js";
 import {
   correctionConflicts,
   createStore,
   entitiesOf,
+  groupByScope,
   type Projection,
   resolutionsOf,
   retractedIds,
@@ -86,11 +88,27 @@ function byReplicaSequence(a: Op, b: Op): number {
   return (a.vv[a.replica] ?? 0) - (b.vv[b.replica] ?? 0);
 }
 
+const NO_OPS: readonly Op[] = [];
+
 export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const now = deps.now ?? (() => Date.now());
   const ops: Op[] = [...(await deps.store.all())];
   const knownIds = new Set<string>(ops.map((o) => o.id));
   let vv: VersionVector = ops.reduce<VersionVector>((acc, o) => joinVV(acc, o.vv), EMPTY_VV);
+  // Derived from `ops`: kept in step below, never read as the source of truth.
+  const byScope = groupByScope(ops);
+
+  function add(o: Op): void {
+    ops.push(o);
+    knownIds.add(o.id);
+    const bucket = byScope.get(o.scope);
+    if (bucket) bucket.push(o);
+    else byScope.set(o.scope, [o]);
+  }
+
+  function opsIn(scope: Scope): readonly Op[] {
+    return byScope.get(scope) ?? NO_OPS;
+  }
 
   type Slot<T> = {
     readonly store: Store<T>;
@@ -172,18 +190,34 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
     return out;
   }
 
-  /** Resolves fields against the full log, restricted to the touched entities. */
-  function computeDivergences(touched: readonly EntityRef[]): Divergence[] {
+  /**
+   * One scope's own operations resolve its entities completely: a write and every
+   * amendment of it carry the same scope. Scanning the whole log per entity instead
+   * is quadratic in the log.
+   */
+  function divergencesIn(scope: Scope, only?: ReadonlySet<string>): Divergence[] {
+    const within = opsIn(scope);
     const divergences: Divergence[] = [];
-    for (const entity of touched) {
-      for (const [field, r] of resolutionsOf(ops, entity, deps.schema)) {
+    // Only attribute operations can resolve to a field, so other entities cost a scan and yield nothing.
+    for (const entity of entitiesTouchedBy(within.filter((o) => o.type === "attribute"))) {
+      if (only && !only.has(entityKey(entity))) continue;
+      for (const [field, r] of resolutionsOf(within, entity, deps.schema)) {
         if ("unresolved" in r || r.concurrent.length === 0) continue;
         divergences.push({ kind: "value", entity, field, ops: [r.winner, ...r.concurrent] });
       }
     }
-    for (const c of correctionConflicts(ops)) {
-      if (!touched.some((e) => sameEntity(e, c.entity))) continue;
+    for (const c of correctionConflicts(within)) {
+      if (only && !only.has(entityKey(c.entity))) continue;
       divergences.push({ kind: "correction", entity: c.entity, target: c.target, ops: c.ops });
+    }
+    return divergences;
+  }
+
+  function divergencesTouchedBy(touching: readonly Op[]): Divergence[] {
+    const entities = new Set(touching.map((o) => entityKey(o.entity)));
+    const divergences: Divergence[] = [];
+    for (const scope of new Set(touching.map((o) => o.scope))) {
+      divergences.push(...divergencesIn(scope, entities));
     }
     return divergences;
   }
@@ -221,10 +255,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
         }
         await deps.store.append(newOps);
         vv = next;
-        for (const o of newOps) {
-          ops.push(o);
-          knownIds.add(o.id);
-        }
+        for (const o of newOps) add(o);
         recompute();
       },
 
@@ -235,7 +266,9 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
           if (existing.isStale()) existing.refresh();
           return existing.store as unknown as Store<T>;
         }
-        const slot = makeSlot(() => p.fold(ops, deps.schema) as never);
+        const slot = makeSlot(
+          () => p.fold(p.scope === undefined ? ops : opsIn(p.scope), deps.schema) as never,
+        );
         projections.set(key, slot);
         return slot.store as unknown as Store<T>;
       },
@@ -273,12 +306,11 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
         if (newOps.length > 0) {
           await deps.store.append(newOps);
           for (const o of newOps) {
-            ops.push(o);
-            knownIds.add(o.id);
+            add(o);
             vv = joinVV(vv, o.vv);
           }
           recompute();
-          divergences = computeDivergences(entitiesTouchedBy(newOps));
+          divergences = divergencesTouchedBy(newOps);
         }
         return {
           applied: newOps.length,
@@ -290,7 +322,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
 
       vv: () => vv,
 
-      divergences: () => computeDivergences(entitiesTouchedBy(ops)),
+      divergences: () => [...byScope.keys()].flatMap((scope) => divergencesIn(scope)),
 
       subscribe(listener) {
         changeListeners.add(listener);

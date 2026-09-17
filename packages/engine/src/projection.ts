@@ -27,6 +27,17 @@ export type Projection<T> = {
   fold(ops: readonly Op[], schema: Schema): T;
 };
 
+/** A derived index: rebuilding it from `ops` costs one pass, discarding it costs only speed. */
+export function groupByScope(ops: readonly Op[]): Map<Scope, Op[]> {
+  const byScope = new Map<Scope, Op[]>();
+  for (const op of ops) {
+    const bucket = byScope.get(op.scope);
+    if (bucket) bucket.push(op);
+    else byScope.set(op.scope, [op]);
+  }
+  return byScope;
+}
+
 export function createStore<T>(initial: T): {
   store: Store<T>;
   set(value: T): void;

@@ -146,6 +146,57 @@ describe("record.select", () => {
   });
 });
 
+describe("record.select with a declared scope", () => {
+  /** Reports what the engine handed the fold, rather than folding to a value. */
+  function scopesSeen(scope: string): Projection<string[]> {
+    return { name: `scopesSeen(${scope})`, scope, fold: (ops) => ops.map((o) => o.scope) };
+  }
+
+  const otherPatient = { kind: "patient", id: "p2" };
+
+  it("hands the fold only the operations in that scope", async () => {
+    const e = await engine();
+    await e.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute(otherPatient, "p2", "name", "Lucas"),
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+    ]);
+    expect(e.record.select(scopesSeen("p1")).get()).toEqual(["p1", "p1"]);
+    expect(e.record.select(scopesSeen("p3")).get()).toEqual([]);
+  });
+
+  it("takes in operations that arrive after construction, committed or imported", async () => {
+    const a = await engine("a");
+    const seen = scopesSeen("p1");
+    expect(a.record.select(seen).get()).toEqual([]);
+
+    await a.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    expect(a.record.select(seen).get()).toEqual(["p1"]);
+
+    const b = await engine("b");
+    await b.record.commit([attribute(patient, "p1", "name", "Bia")]);
+    await a.replication.import(b.replication.export({}));
+    expect(a.record.select(seen).get()).toEqual(["p1", "p1"]);
+  });
+
+  it("rebuilds from the operation array alone", async () => {
+    const a = await engine("a");
+    await a.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute(otherPatient, "p2", "name", "Lucas"),
+    ]);
+    const rebuilt = await createEngine({
+      store: memoryStore(a.replication.export({})),
+      schema,
+      actor: "ana" as never,
+      replica: "a" as never,
+    });
+    expect(rebuilt.record.select(scopesSeen("p1")).get()).toEqual(
+      a.record.select(scopesSeen("p1")).get(),
+    );
+  });
+});
+
 describe("record.history", () => {
   it("lists the entity's operations", async () => {
     const e = await engine();

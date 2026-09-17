@@ -5,6 +5,7 @@ import {
   createStore,
   entitiesOf,
   eventsOf,
+  groupByScope,
   retractedIds,
   UNRESOLVED,
 } from "./projection.js";
@@ -353,5 +354,20 @@ describe("entitiesOf", () => {
   it("an entity exists because some operation references it, with no type to create it", () => {
     const ops: Op[] = [attr("1", "a", { a: 1 }, "p9", "name", "New")];
     expect(entitiesOf(ops, "patient")).toEqual([{ kind: "patient", id: "p9" }]);
+  });
+});
+
+describe("groupByScope", () => {
+  it("partitions the log, keeping each scope's operations in log order", () => {
+    const ops: Op[] = [
+      attr("1", "a", { a: 1 }, "p1", "name", "Ana"),
+      attr("2", "a", { a: 2 }, "p2", "name", "Lucas"),
+      attr("3", "a", { a: 3 }, "p1", "name", "Ana Maria"),
+    ];
+    const grouped = groupByScope(ops);
+    expect([...grouped.keys()]).toEqual(["p1", "p2"]);
+    expect(grouped.get("p1")).toEqual([ops[0], ops[2]]);
+    expect(grouped.get("p2")).toEqual([ops[1]]);
+    expect([...grouped.values()].flat()).toHaveLength(ops.length);
   });
 });
