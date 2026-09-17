@@ -58,3 +58,5 @@ docs/oncolight-cronograma.xlsx
 OncoLight/
 docs/proposta-camada-sincronizacao.md
 docs/dossie-evidencias.md
+.vercel
+.env*

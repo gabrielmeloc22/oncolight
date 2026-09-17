@@ -99,7 +99,7 @@ function assertUnsealedBuildAcknowledged(env: NodeJS.ProcessEnv): void {
   }
 }
 
-/** `ONCOLIGHT_REOPEN_SIGNUP=1`: admits one further replica when the sole one is lost. */
+/** `ONCOLIGHT_REOPEN_SIGNUP=1`: admission stays open to any device for this boot. */
 function reopenSignupRequested(env: NodeJS.ProcessEnv): boolean {
   return env.ONCOLIGHT_REOPEN_SIGNUP === "1";
 }
@@ -133,9 +133,10 @@ export function boot(env: NodeJS.ProcessEnv = process.env): Server {
   const allowReopen = reopenSignupRequested(env);
   if (allowReopen) {
     console.warn(
-      "oncolight-mediador: ONCOLIGHT_REOPEN_SIGNUP=1 — this boot admits ONE further " +
-        "replica despite an existing registration. Unset this before the next restart " +
-        "once the replacement device has registered.",
+      "oncolight-mediador: ONCOLIGHT_REOPEN_SIGNUP=1 — admission is OPEN. Any device " +
+        "reaching this server can register and read the whole log, with no limit, until " +
+        "this is unset and the server restarted. Unset it as soon as the devices you " +
+        "intended have registered.",
     );
   }
 

@@ -13,7 +13,7 @@ export type Db = {
 };
 
 export type OpenDbOptions = {
-  /** Admits one further replica even though one is already registered. */
+  /** Lifts the one-replica limit entirely: any number may register while set. */
   readonly allowReopen?: boolean;
 };
 
@@ -67,11 +67,10 @@ export function openDb(path: string, options: OpenDbOptions = {}): Db {
     },
 
     registerReplica(replicaId, tokenHash) {
-      // A workspace admits one replica; allowReopen raises that to one
-      // extra registration. better-sqlite3 is synchronous, so this check
-      // and the insert below can't race.
-      const limit = allowReopen ? 1 : 0;
-      if (replicaCount() > limit) return { ok: false };
+      // A workspace admits one replica; allowReopen lifts the limit
+      // entirely for as long as this database is open. better-sqlite3 is
+      // synchronous, so this check and the insert below can't race.
+      if (!allowReopen && replicaCount() > 0) return { ok: false };
       insertReplica.run(replicaId, tokenHash, Date.now());
       return { ok: true };
     },

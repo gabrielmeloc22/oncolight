@@ -156,7 +156,7 @@ describe("openDb", () => {
       expect(db.replicaCount()).toBe(1);
     });
 
-    it("admits one further replica when opened with allowReopen, despite an existing one", () => {
+    it("admits a further replica when opened with allowReopen, despite an existing one", () => {
       const db = openDb(":memory:", { allowReopen: true });
 
       db.registerReplica("replica-a", "hash-a");
@@ -166,15 +166,14 @@ describe("openDb", () => {
       expect(db.replicaCount()).toBe(2);
     });
 
-    it("still refuses a third replica, even with allowReopen, within the same boot", () => {
+    it("keeps admitting replicas: allowReopen lifts the limit, it does not raise it", () => {
       const db = openDb(":memory:", { allowReopen: true });
 
-      db.registerReplica("replica-a", "hash-a");
-      db.registerReplica("replica-b", "hash-b");
-      const third = db.registerReplica("replica-c", "hash-c");
+      for (const id of ["a", "b", "c", "d", "e"]) {
+        expect(db.registerReplica(`replica-${id}`, `hash-${id}`).ok).toBe(true);
+      }
 
-      expect(third.ok).toBe(false);
-      expect(db.replicaCount()).toBe(2);
+      expect(db.replicaCount()).toBe(5);
     });
 
     it("registers a first replica normally when opened with allowReopen and none exist yet", () => {

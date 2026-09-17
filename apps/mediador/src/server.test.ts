@@ -103,24 +103,18 @@ describe("boot — ONCOLIGHT_REOPEN_SIGNUP", () => {
     }
   });
 
-  it("still refuses a third registration in the same boot, even with the flag set", async () => {
+  it("admits every registration while the flag is set — the limit is lifted, not raised", async () => {
     const { server, port } = await bootListening({ ONCOLIGHT_REOPEN_SIGNUP: "1" });
     try {
-      for (const replicaId of ["replica-a", "replica-b"]) {
-        await fetch(`http://127.0.0.1:${port}/replicas`, {
+      for (const replicaId of ["replica-a", "replica-b", "replica-c", "replica-d"]) {
+        const response = await fetch(`http://127.0.0.1:${port}/replicas`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ replicaId }),
         });
+
+        expect(response.status).toBe(201);
       }
-
-      const third = await fetch(`http://127.0.0.1:${port}/replicas`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ replicaId: "replica-c" }),
-      });
-
-      expect(third.status).toBe(409);
     } finally {
       await shutdown(server);
     }
