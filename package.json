@@ -6,6 +6,7 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "lint": "biome check .",
+    "bench": "node --expose-gc node_modules/vite-node/vite-node.mjs packages/schema-oncolight/src/projection.bench.ts",
     "check": "pnpm lint && pnpm depcruise && pnpm -r test && pnpm -r build"
   },
   "devDependencies": {
