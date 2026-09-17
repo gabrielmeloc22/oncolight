@@ -664,9 +664,9 @@ describe("divergenceReview", () => {
     expect(row.patientName).toBe("Ana");
     expect(row.candidates).toHaveLength(2);
     expect(row.candidates.every((c) => !c.displayed)).toBe(true);
-    expect(
-      row.candidates.every((c) => typeof c.value === "string" && c.value.length > 0),
-    ).toBe(true);
+    expect(row.candidates.every((c) => typeof c.value === "string" && c.value.length > 0)).toBe(
+      true,
+    );
   });
 
   it("reports nothing once the field write history is purely sequential", async () => {

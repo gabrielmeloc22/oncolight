@@ -31,9 +31,7 @@ describe("resolving a value divergence", () => {
     await a.record.commit(updatePatient("p1", { diagnosis: "Leucemia mieloide aguda" }));
 
     expect(a.replication.divergences()).toEqual([]);
-    expect(a.record.select(patientProfile("p1")).get()?.diagnosis).toBe(
-      "Leucemia mieloide aguda",
-    );
+    expect(a.record.select(patientProfile("p1")).get()?.diagnosis).toBe("Leucemia mieloide aguda");
   });
 
   it("keeps the losing write in the log, still reachable in the audit trail", async () => {

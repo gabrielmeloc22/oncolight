@@ -3,8 +3,8 @@ import {
   type DivergenceCandidate,
   type DivergenceReviewRow,
   divergenceReview,
-  type ValueDivergence,
   updatePatient,
+  type ValueDivergence,
 } from "@multi-class-crdt/schema-oncolight";
 import { useState } from "react";
 import { useProjection, useRecord } from "../../engine-context.js";
@@ -75,8 +75,7 @@ function DivergenceRow({ row }: { readonly row: DivergenceReviewRow }) {
         <span className="text-text-muted">{open ? "Ocultar" : "Ver"}</span>
       </button>
 
-      {open &&
-        (row.kind === "correction" ? <CorrectionBody row={row} /> : <ValueBody row={row} />)}
+      {open && (row.kind === "correction" ? <CorrectionBody row={row} /> : <ValueBody row={row} />)}
     </li>
   );
 }

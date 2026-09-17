@@ -480,7 +480,13 @@ export const divergenceReview: Projection<DivergenceReviewRow[]> = {
           }),
         )
         .sort(byAt);
-      rows.push({ kind: "correction", entity: c.entity, patientName, target: c.target, candidates });
+      rows.push({
+        kind: "correction",
+        entity: c.entity,
+        patientName,
+        target: c.target,
+        candidates,
+      });
     }
 
     return rows.sort((a, b) => {

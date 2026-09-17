@@ -12,26 +12,22 @@ export function About() {
 
       <section className="mb-3 rounded-card border border-border bg-surface p-4">
         <h2 className="mb-2 text-sm text-text-muted">Objetivo</h2>
-        <p className="text-sm text-text">
-        </p>
+        <p className="text-sm text-text"></p>
       </section>
 
       <section className="mb-3 rounded-card border border-border bg-surface p-4">
         <h2 className="mb-2 text-sm text-text-muted">Público-alvo</h2>
-        <p className="text-sm text-text">
-        </p>
+        <p className="text-sm text-text"></p>
       </section>
 
       <section className="mb-3 rounded-card border border-border bg-surface p-4">
         <h2 className="mb-2 text-sm text-text-muted">Equipe</h2>
-        <p className="text-sm text-text">
-        </p>
+        <p className="text-sm text-text"></p>
       </section>
 
       <section className="rounded-card border border-border bg-surface p-4">
         <h2 className="mb-2 text-sm text-text-muted">Privacidade</h2>
-        <p className="text-sm text-text">
-        </p>
+        <p className="text-sm text-text"></p>
       </section>
     </div>
   );

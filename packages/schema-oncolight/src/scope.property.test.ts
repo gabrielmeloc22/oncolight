@@ -31,7 +31,7 @@ import {
   sessionDetail,
   sessionList,
 } from "./projections.js";
-import { schemaOncoLight, type Status } from "./schema.js";
+import { type Status, schemaOncoLight } from "./schema.js";
 
 /**
  * The safety argument for indexing operations by scope: a projection that declares

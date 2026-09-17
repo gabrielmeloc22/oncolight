@@ -10,19 +10,7 @@ import {
   type OpDraft,
   type Projection,
 } from "@multi-class-crdt/engine";
-import type {
-  ApplicationPayload,
-  ExamPayload,
-  GeneralSignKey,
-  PhotoPayload,
-} from "./entities.js";
-import {
-  blankSessionDraft,
-  changeStatus,
-  createPatient,
-  recordSession,
-  type SessionDraft,
-} from "./intents.js";
+import type { ApplicationPayload, ExamPayload, GeneralSignKey, PhotoPayload } from "./entities.js";
 import {
   CHIMES_QUESTIONS,
   FUNDAMENTAL_LESIONS,
@@ -30,11 +18,13 @@ import {
   OAG_CATEGORIES,
 } from "./instruments.js";
 import {
-  divergenceReview,
-  patientAudit,
-  patientList,
-  patientProfile,
-} from "./projections.js";
+  blankSessionDraft,
+  changeStatus,
+  createPatient,
+  recordSession,
+  type SessionDraft,
+} from "./intents.js";
+import { divergenceReview, patientAudit, patientList, patientProfile } from "./projections.js";
 import { schemaOncoLight } from "./schema.js";
 
 // Node globals this package's ES2022 lib does not declare.
@@ -148,7 +138,11 @@ async function newEngine(store = memoryStore(), replica = "A"): Promise<Engine> 
   });
 }
 
-type Snapshot = { readonly target: number; readonly ops: readonly Op[]; readonly patients: string[] };
+type Snapshot = {
+  readonly target: number;
+  readonly ops: readonly Op[];
+  readonly patients: string[];
+};
 
 /**
  * One pass, snapshotted at each target: patients are independent, so any prefix
@@ -183,7 +177,11 @@ async function generate(): Promise<Snapshot[]> {
     }
     while (pending.length > 0 && total >= pending[0]!) {
       pending.shift();
-      snapshots.push({ target: total, ops: engine.replication.export({}), patients: [...patients] });
+      snapshots.push({
+        target: total,
+        ops: engine.replication.export({}),
+        patients: [...patients],
+      });
     }
   }
   return snapshots;
@@ -336,7 +334,10 @@ lines.push("## Scaling");
 lines.push("");
 lines.push(
   table(
-    ["measurement", ...rows.slice(1).map((r, i) => `x${((r.ops ?? 1) / (rows[i]?.ops ?? 1)).toFixed(1)} ops`)],
+    [
+      "measurement",
+      ...rows.slice(1).map((r, i) => `x${((r.ops ?? 1) / (rows[i]?.ops ?? 1)).toFixed(1)} ops`),
+    ],
     METRICS.map(([key, label]) => [
       label,
       ...rows.slice(1).map((r, i) => {

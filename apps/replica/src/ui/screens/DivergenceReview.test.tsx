@@ -87,9 +87,7 @@ describe("DivergenceReview", () => {
     await waitFor(() =>
       expect(screen.getByText("Nenhuma divergência aguardando revisão.")).toBeDefined(),
     );
-    expect(e.record.select(patientProfile("p1")).get()?.diagnosis).toBe(
-      "Leucemia mieloide aguda",
-    );
+    expect(e.record.select(patientProfile("p1")).get()?.diagnosis).toBe("Leucemia mieloide aguda");
   });
 
   it("falls back to the raw field key when PatientForm has no label for it", async () => {

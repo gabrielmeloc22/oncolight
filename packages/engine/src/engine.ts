@@ -5,8 +5,8 @@ import {
   newOpId,
   type OpId,
   type ReplicaId,
-  sameEntity,
   type Scope,
+  sameEntity,
 } from "./ids.js";
 import type { Op, OpDraft } from "./op.js";
 import {
