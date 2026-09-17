@@ -42,22 +42,11 @@ apps/mediador/.data/
 # Diretorio de trabalho do subagent-driven-development: rascunho, nao versionado
 .superpowers/
 
-# Documentos internos de processo: especificacao de projeto, plano de
-# implementacao e registro de decisoes. Ficam no disco para consulta, fora do
-# repositorio. Um architecture.md publico pode viver em docs/ no futuro.
-docs/specs/
-docs/plans/
-docs/fase-1-decisoes.md
-docs/fase-2-pendencias-humanas.md
-# Instantaneo do Linear para entrega; envelhece, nao e' fonte da verdade.
-docs/oncolight-issues.xlsx
-docs/oncolight-cronograma.xlsx
-docs/revisao-clinica-oncolight.xlsx
+# Internal working documents: specs, plans, spreadsheets, decision logs.
+docs/
 
 # Export do Figma Make. Referencia visual para as telas, nao base do codigo.
 # Fica no disco para consulta durante a Fase 2, fora do repositorio.
 OncoLight/
-docs/proposta-camada-sincronizacao.md
-docs/dossie-evidencias.md
 .vercel
 .env*
