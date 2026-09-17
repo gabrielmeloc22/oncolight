@@ -8,6 +8,7 @@ import { About } from "./screens/About.js";
 import { Article } from "./screens/Article.js";
 import { Attachments } from "./screens/Attachments.js";
 import { DevSeed } from "./screens/DevSeed.js";
+import { DivergenceReview } from "./screens/DivergenceReview.js";
 import { Education } from "./screens/Education.js";
 import { Home } from "./screens/Home.js";
 import { Login } from "./screens/Login.js";
@@ -40,6 +41,7 @@ export function App() {
               <Route path="education/:slug" element={<Article />} />
               <Route path="attachments" element={<Attachments />} />
               <Route path="sync" element={<SyncStatus />} />
+              <Route path="sync/divergences" element={<DivergenceReview />} />
               <Route path="about" element={<About />} />
               {/* Development-only — never reachable in a production build. */}
               {import.meta.env.DEV && <Route path="dev/seed" element={<DevSeed />} />}

@@ -6,13 +6,15 @@ import {
   memoryStore,
   type Op,
   type Projection,
+  resolutionsOf,
 } from "@multi-class-crdt/engine";
 import { describe, expect, it } from "vitest";
 import { type Answered, UNANSWERED } from "./entities.js";
 import { OAG_CATEGORIES } from "./instruments.js";
-import { changeStatus, createPatient } from "./intents.js";
+import { changeStatus, createPatient, updatePatient } from "./intents.js";
 import {
   ageAt,
+  divergenceReview,
   oagTotal,
   patientAudit,
   patientList,
@@ -551,6 +553,7 @@ describe("folds over the operation set", () => {
     foldsTheSameInAnyOrder(sessionList("p1"), ops);
     foldsTheSameInAnyOrder(sessionDetail("s1"), ops);
     foldsTheSameInAnyOrder(patientAudit("p1"), ops);
+    foldsTheSameInAnyOrder(divergenceReview, ops);
   });
 
   it("sorts sessions by clinical date and settles a laser tie the same way every time", async () => {
@@ -565,6 +568,128 @@ describe("folds over the operation set", () => {
         applicationCount: 2,
       },
     ]);
+  });
+});
+
+describe("divergenceReview", () => {
+  function engineAs(actor: string, replica: string, now = () => 1_000) {
+    return createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: actor as never,
+      replica: replica as never,
+      now,
+    });
+  }
+
+  it("turns a concurrent field write into a row with both candidates, marking the displayed one", async () => {
+    const a = await engineAs("ana", "aparelho-1", () => 1_000);
+    await a.record.commit(createPatient("p1", { name: "Ana", diagnosis: "LLA" }));
+    const b = await engineAs("bruna", "aparelho-2", () => 2_000);
+    // Omits `name`: writing it too would concurrently diverge it as well, since equal
+    // values on separate replicas are still two distinct, unrelated operations.
+    await b.record.commit(createPatient("p1", { diagnosis: "LMA" }));
+
+    await a.replication.import(b.replication.export({}));
+
+    const rows = a.record.select(divergenceReview).get();
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    if (row?.kind !== "value") throw new Error("expected a value row");
+    expect(row).toMatchObject({ field: "diagnosis", patientName: "Ana" });
+    expect(row.candidates.map((c) => c.value).sort()).toEqual(["LLA", "LMA"]);
+    expect(row.candidates.filter((c) => c.displayed)).toHaveLength(1);
+
+    // Cross-checked against `resolveAttribute`'s own winner, not asserted independently
+    // (a divergence's `ops` array lists both ids, so merely containing one proves nothing).
+    const resolution = resolutionsOf(a.replication.export({}), row.entity, schemaOncoLight).get(
+      "diagnosis",
+    );
+    if (!resolution || "unresolved" in resolution) throw new Error("expected a resolution");
+    const displayed = row.candidates.find((c) => c.displayed);
+    expect(displayed?.opId).toBe(resolution.winner);
+    expect(row.candidates.find((c) => !c.displayed)?.opId).not.toBe(resolution.winner);
+  });
+
+  it("carries the actor, the device, and the write's own timestamp per candidate", async () => {
+    const a = await engineAs("ana", "aparelho-1", () => 1_000);
+    await a.record.commit(createPatient("p1", { name: "Ana", diagnosis: "LLA" }));
+    const b = await engineAs("bruna", "aparelho-2", () => 2_000);
+    // Omits `name`: writing it too would concurrently diverge it as well, since equal
+    // values on separate replicas are still two distinct, unrelated operations.
+    await b.record.commit(createPatient("p1", { diagnosis: "LMA" }));
+
+    await a.replication.import(b.replication.export({}));
+
+    const [row] = a.record.select(divergenceReview).get();
+    if (row?.kind !== "value") throw new Error("expected a value row");
+    expect(row.candidates.find((c) => c.value === "LLA")).toMatchObject({
+      actor: "ana",
+      replica: "aparelho-1",
+      at: 1_000,
+    });
+    expect(row.candidates.find((c) => c.value === "LMA")).toMatchObject({
+      actor: "bruna",
+      replica: "aparelho-2",
+      at: 2_000,
+    });
+  });
+
+  it("reports a concurrent correction read-only: no candidate displayed, each summarized", async () => {
+    const a = await engineAs("ana", "aparelho-1");
+    await a.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+    await a.record.commit(createPatient("p1", { name: "Ana" }));
+    const original = a.replication.export({}).find((op) => op.entity.kind === "session");
+    if (!original) throw new Error("expected the session event to be in the log");
+
+    const b = await engineAs("bruna", "aparelho-2");
+    await b.replication.import([original]);
+
+    await a.record.commit([
+      amend({ kind: "session", id: "s1" }, "p1", original.id, {
+        replaces: { date: "2026-09-02" },
+      }),
+    ]);
+    await b.record.commit([
+      amend({ kind: "session", id: "s1" }, "p1", original.id, {
+        replaces: { date: "2026-09-03" },
+      }),
+    ]);
+    await a.replication.import(b.replication.export(a.replication.vv()));
+
+    const rows = a.record.select(divergenceReview).get();
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    if (row?.kind !== "correction") throw new Error("expected a correction row");
+    expect(row.patientName).toBe("Ana");
+    expect(row.candidates).toHaveLength(2);
+    expect(row.candidates.every((c) => !c.displayed)).toBe(true);
+    expect(
+      row.candidates.every((c) => typeof c.value === "string" && c.value.length > 0),
+    ).toBe(true);
+  });
+
+  it("reports nothing once the field write history is purely sequential", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(updatePatient("p1", { name: "Ana Beatriz" }));
+    expect(e.record.select(divergenceReview).get()).toEqual([]);
+  });
+
+  it("folds to the same rows whatever order the operations are replayed in", async () => {
+    // Three-way, not two: with only one candidate on each side of the winner, a
+    // single-element `concurrent` array can't reveal an ordering bug either way.
+    const a = await engineAs("ana", "aparelho-1", () => 1_000);
+    await a.record.commit(createPatient("p1", { name: "Ana", diagnosis: "LLA" }));
+    const b = await engineAs("bruna", "aparelho-2", () => 2_000);
+    await b.record.commit(createPatient("p1", { diagnosis: "LMA" }));
+    const c = await engineAs("carla", "aparelho-3", () => 3_000);
+    await c.record.commit(createPatient("p1", { diagnosis: "LMC" }));
+
+    await a.replication.import(b.replication.export({}));
+    await a.replication.import(c.replication.export({}));
+
+    foldsTheSameInAnyOrder(divergenceReview, a.replication.export({}));
   });
 });
 

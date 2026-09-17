@@ -4,23 +4,7 @@ import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useProjection, useRecord } from "../../engine-context.js";
 import { BackLink } from "../BackLink.js";
-
-type FieldDef = { field: string; label: string; type?: "date" };
-
-// Not `as const` — a per-item union literal would block destructuring `type` in the map below.
-const FIELDS: readonly FieldDef[] = [
-  { field: "name", label: "Nome do paciente" },
-  { field: "recordNumber", label: "Prontuário" },
-  { field: "birthDate", label: "Data de nascimento", type: "date" },
-  { field: "treatmentStart", label: "Início do tratamento", type: "date" },
-  { field: "diagnosis", label: "Diagnóstico" },
-  { field: "region", label: "Região" },
-  { field: "city", label: "Município de residência" },
-  { field: "treatment", label: "Tratamento, droga e dose" },
-  { field: "companion", label: "Acompanhante" },
-  { field: "kinship", label: "Grau de parentesco" },
-  { field: "contact", label: "Contato" },
-];
+import { PATIENT_FORM_FIELDS as FIELDS } from "../patient-fields.js";
 
 export function PatientForm() {
   const { id } = useParams();

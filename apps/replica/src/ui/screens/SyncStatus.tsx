@@ -1,3 +1,4 @@
+import { Link } from "react-router";
 import { type SyncState, useSyncState } from "../../sync-context.js";
 
 // pt-BR text below is diacritic-sensitive; tests pin it verbatim.
@@ -114,6 +115,9 @@ function Ready({ state }: { readonly state: Extract<SyncState, { status: "ready"
         <section className="rounded-card border border-border bg-surface p-4">
           <h2 className="mb-1 text-sm text-text-muted">Divergências</h2>
           <p className="text-sm text-text">{divergenceLabel(divergences.length)}</p>
+          <Link to="/sync/divergences" className="mt-2 inline-block text-sm text-brand-600">
+            Revisar divergências
+          </Link>
         </section>
 
         <section className="rounded-card border border-border bg-surface p-4">

@@ -2,6 +2,7 @@ import { createEngine, memoryStore } from "@multi-class-crdt/engine";
 import { createPatient, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Vault } from "../../auth/vault.js";
 import { EngineTestProvider } from "../../engine-context.js";
@@ -27,9 +28,11 @@ function ready(overrides: Partial<ReadyState> = {}): SyncState {
 
 function mount(state: SyncState) {
   render(
-    <SyncTestProvider state={state}>
-      <SyncStatus />
-    </SyncTestProvider>,
+    <MemoryRouter>
+      <SyncTestProvider state={state}>
+        <SyncStatus />
+      </SyncTestProvider>
+    </MemoryRouter>,
   );
 }
 
@@ -63,6 +66,13 @@ describe("SyncStatus", () => {
     );
 
     expect(screen.getByText("1 divergência aguardando revisão humana.")).toBeDefined();
+  });
+
+  it("links the count to the review screen, instead of leaving it a dead sentence", () => {
+    mount(ready());
+
+    const link = screen.getByRole("link", { name: "Revisar divergências" });
+    expect(link.getAttribute("href")).toBe("/sync/divergences");
   });
 
   it("shows how many pulled rows could not be read, as its own count", () => {
@@ -228,11 +238,13 @@ describe("SyncStatus, wired to a real provider", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     render(
-      <EngineTestProvider engine={e}>
-        <SyncProvider vault={VAULT}>
-          <SyncStatus />
-        </SyncProvider>
-      </EngineTestProvider>,
+      <MemoryRouter>
+        <EngineTestProvider engine={e}>
+          <SyncProvider vault={VAULT}>
+            <SyncStatus />
+          </SyncProvider>
+        </EngineTestProvider>
+      </MemoryRouter>,
     );
 
     await screen.findByText("Nada aguardando envio.");
@@ -260,11 +272,13 @@ describe("SyncStatus, wired to a real provider", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     render(
-      <EngineTestProvider engine={e}>
-        <SyncProvider vault={VAULT}>
-          <SyncStatus />
-        </SyncProvider>
-      </EngineTestProvider>,
+      <MemoryRouter>
+        <EngineTestProvider engine={e}>
+          <SyncProvider vault={VAULT}>
+            <SyncStatus />
+          </SyncProvider>
+        </EngineTestProvider>
+      </MemoryRouter>,
     );
 
     await screen.findByText("Nada aguardando envio.");
@@ -311,11 +325,13 @@ describe("SyncStatus, wired to a real provider", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     render(
-      <EngineTestProvider engine={a}>
-        <SyncProvider vault={VAULT}>
-          <SyncStatus />
-        </SyncProvider>
-      </EngineTestProvider>,
+      <MemoryRouter>
+        <EngineTestProvider engine={a}>
+          <SyncProvider vault={VAULT}>
+            <SyncStatus />
+          </SyncProvider>
+        </EngineTestProvider>
+      </MemoryRouter>,
     );
 
     await screen.findByText("1 divergência aguardando revisão humana.");

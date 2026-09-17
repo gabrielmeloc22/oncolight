@@ -1,6 +1,7 @@
 import {
   type ActorId,
   attributesOf,
+  correctionConflicts,
   type EntityRef,
   entitiesOf,
   eventsOf,
@@ -9,6 +10,7 @@ import {
   type OpType,
   type Projection,
   type ReplicaId,
+  resolutionsOf,
   retractedIds,
   UNRESOLVED,
 } from "@multi-class-crdt/engine";
@@ -384,6 +386,109 @@ export function patientAudit(patientId: string): Projection<AuditEntry[]> {
   patientAuditCache.set(patientId, p);
   return p;
 }
+
+export type DivergenceCandidate = {
+  readonly opId: OpId;
+  /** The field's value for a "value" row; a short pt-BR summary for a "correction" row. */
+  readonly value: unknown;
+  readonly actor: ActorId;
+  readonly replica: ReplicaId;
+  readonly at: number;
+  readonly displayed: boolean;
+};
+
+export type ValueDivergence = {
+  readonly kind: "value";
+  readonly entity: EntityRef;
+  readonly patientName: string;
+  readonly field: string;
+  readonly candidates: readonly DivergenceCandidate[];
+};
+
+export type CorrectionDivergence = {
+  readonly kind: "correction";
+  readonly entity: EntityRef;
+  readonly patientName: string;
+  readonly target: OpId;
+  readonly candidates: readonly DivergenceCandidate[];
+};
+
+export type DivergenceReviewRow = ValueDivergence | CorrectionDivergence;
+
+// Chronological, not by op id or array position — the only order a human reviewing
+// two writes side by side should see.
+function byAt(a: DivergenceCandidate, b: DivergenceCandidate): number {
+  return a.at - b.at || (a.opId < b.opId ? -1 : 1);
+}
+
+/**
+ * Whole-log, like `engine.replication.divergences()`, but resolved into displayable
+ * candidates instead of bare op ids. Recomputes from the same `resolutionsOf`/
+ * `correctionConflicts` primitives the engine uses, so it stays a plain fold.
+ */
+export const divergenceReview: Projection<DivergenceReviewRow[]> = {
+  name: "divergenceReview",
+  fold(ops, schema) {
+    const byId = new Map<OpId, Op>();
+    for (const op of ops) byId.set(op.id, op);
+
+    const rows: DivergenceReviewRow[] = [];
+
+    for (const entity of entitiesOf(ops, "patient")) {
+      const resolutions = resolutionsOf(ops, entity, schema);
+      const nameResolution = resolutions.get("name");
+      const patientName =
+        nameResolution && !("unresolved" in nameResolution) ? text(nameResolution.value) : "";
+
+      for (const [field, r] of resolutions) {
+        if ("unresolved" in r || r.concurrent.length === 0) continue;
+        // Every id here comes straight from this same `ops` array — always found.
+        const candidates = [r.winner, ...r.concurrent]
+          .map((id) => byId.get(id)!)
+          .map(
+            (op): DivergenceCandidate => ({
+              opId: op.id,
+              value: op.type === "attribute" ? op.value : undefined,
+              actor: op.actor,
+              replica: op.replica,
+              at: op.at,
+              displayed: op.id === r.winner,
+            }),
+          )
+          .sort(byAt);
+        rows.push({ kind: "value", entity, patientName, field, candidates });
+      }
+    }
+
+    for (const c of correctionConflicts(ops)) {
+      const patientId = byId.get(c.target)!.scope;
+      const patientName = text(attributesOf(ops, { kind: "patient", id: patientId }, schema).name);
+      const candidates = c.ops
+        .map((id) => byId.get(id)!)
+        .map(
+          (op): DivergenceCandidate => ({
+            opId: op.id,
+            value: auditSummary(op),
+            actor: op.actor,
+            replica: op.replica,
+            at: op.at,
+            // None is privileged — unlike a value row, no candidate here is "the" display.
+            displayed: false,
+          }),
+        )
+        .sort(byAt);
+      rows.push({ kind: "correction", entity: c.entity, patientName, target: c.target, candidates });
+    }
+
+    return rows.sort((a, b) => {
+      const byName = a.patientName.localeCompare(b.patientName, "pt-BR");
+      if (byName !== 0) return byName;
+      const aKey = a.kind === "value" ? a.field : a.target;
+      const bKey = b.kind === "value" ? b.field : b.target;
+      return aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
+    });
+  },
+};
 
 // Age depends on "today"; not a pure projection — caller supplies the reference date.
 export function ageAt(birthDate: string, reference: Date): number | undefined {
