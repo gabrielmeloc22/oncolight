@@ -5,6 +5,7 @@ import {
   type EntityRef,
   entitiesOf,
   eventsOf,
+  groupByScope,
   type Op,
   type OpId,
   type OpType,
@@ -69,17 +70,22 @@ function statusOf(a: Record<string, unknown>): Status | "unresolved" {
 export const patientList: Projection<PatientSummary[]> = {
   name: "patientList",
   fold(ops, schema) {
-    const patients = entitiesOf(ops, "patient").map((ref) => {
-      const a = attributesOf(ops, ref, schema);
-      return {
-        id: ref.id,
-        name: text(a.name),
-        diagnosis: text(a.diagnosis),
-        birthDate: text(a.birthDate),
-        status: statusOf(a),
-        sessions: countSessions(ops, ref.id),
-      };
-    });
+    // Whole-log by design (every patient, not one), but every op about a patient
+    // carries that patient's id as its scope, so grouping once still turns this
+    // from O(patients x log) into O(log).
+    const patients = [...groupByScope(ops).values()].flatMap((bucket) =>
+      entitiesOf(bucket, "patient").map((ref) => {
+        const a = attributesOf(bucket, ref, schema);
+        return {
+          id: ref.id,
+          name: text(a.name),
+          diagnosis: text(a.diagnosis),
+          birthDate: text(a.birthDate),
+          status: statusOf(a),
+          sessions: countSessions(bucket, ref.id),
+        };
+      }),
+    );
     return patients.sort(
       (x, y) => x.name.localeCompare(y.name, "pt-BR") || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0),
     );
@@ -427,7 +433,8 @@ function byAt(a: DivergenceCandidate, b: DivergenceCandidate): number {
 /**
  * Whole-log, like `engine.replication.divergences()`, but resolved into displayable
  * candidates instead of bare op ids. Recomputes from the same `resolutionsOf`/
- * `correctionConflicts` primitives the engine uses, so it stays a plain fold.
+ * `correctionConflicts` primitives the engine uses, grouped by scope the same way,
+ * so it stays a plain fold.
  */
 export const divergenceReview: Projection<DivergenceReviewRow[]> = {
   name: "divergenceReview",
@@ -437,56 +444,62 @@ export const divergenceReview: Projection<DivergenceReviewRow[]> = {
 
     const rows: DivergenceReviewRow[] = [];
 
-    for (const entity of entitiesOf(ops, "patient")) {
-      const resolutions = resolutionsOf(ops, entity, schema);
-      const nameResolution = resolutions.get("name");
-      const patientName =
-        nameResolution && !("unresolved" in nameResolution) ? text(nameResolution.value) : "";
+    // A value or correction conflict on one patient only ever involves operations
+    // scoped to that patient, so grouping once replaces a per-patient log scan.
+    for (const bucket of groupByScope(ops).values()) {
+      for (const entity of entitiesOf(bucket, "patient")) {
+        const resolutions = resolutionsOf(bucket, entity, schema);
+        const nameResolution = resolutions.get("name");
+        const patientName =
+          nameResolution && !("unresolved" in nameResolution) ? text(nameResolution.value) : "";
 
-      for (const [field, r] of resolutions) {
-        if ("unresolved" in r || r.concurrent.length === 0) continue;
-        // Every id here comes straight from this same `ops` array — always found.
-        const candidates = [r.winner, ...r.concurrent]
+        for (const [field, r] of resolutions) {
+          if ("unresolved" in r || r.concurrent.length === 0) continue;
+          // Every id here comes straight from this same `ops` array — always found.
+          const candidates = [r.winner, ...r.concurrent]
+            .map((id) => byId.get(id)!)
+            .map(
+              (op): DivergenceCandidate => ({
+                opId: op.id,
+                value: op.type === "attribute" ? op.value : undefined,
+                actor: op.actor,
+                replica: op.replica,
+                at: op.at,
+                displayed: op.id === r.winner,
+              }),
+            )
+            .sort(byAt);
+          rows.push({ kind: "value", entity, patientName, field, candidates });
+        }
+      }
+
+      for (const c of correctionConflicts(bucket)) {
+        const patientId = byId.get(c.target)!.scope;
+        const patientName = text(
+          attributesOf(bucket, { kind: "patient", id: patientId }, schema).name,
+        );
+        const candidates = c.ops
           .map((id) => byId.get(id)!)
           .map(
             (op): DivergenceCandidate => ({
               opId: op.id,
-              value: op.type === "attribute" ? op.value : undefined,
+              value: auditSummary(op),
               actor: op.actor,
               replica: op.replica,
               at: op.at,
-              displayed: op.id === r.winner,
+              // None is privileged — unlike a value row, no candidate here is "the" display.
+              displayed: false,
             }),
           )
           .sort(byAt);
-        rows.push({ kind: "value", entity, patientName, field, candidates });
+        rows.push({
+          kind: "correction",
+          entity: c.entity,
+          patientName,
+          target: c.target,
+          candidates,
+        });
       }
-    }
-
-    for (const c of correctionConflicts(ops)) {
-      const patientId = byId.get(c.target)!.scope;
-      const patientName = text(attributesOf(ops, { kind: "patient", id: patientId }, schema).name);
-      const candidates = c.ops
-        .map((id) => byId.get(id)!)
-        .map(
-          (op): DivergenceCandidate => ({
-            opId: op.id,
-            value: auditSummary(op),
-            actor: op.actor,
-            replica: op.replica,
-            at: op.at,
-            // None is privileged — unlike a value row, no candidate here is "the" display.
-            displayed: false,
-          }),
-        )
-        .sort(byAt);
-      rows.push({
-        kind: "correction",
-        entity: c.entity,
-        patientName,
-        target: c.target,
-        candidates,
-      });
     }
 
     return rows.sort((a, b) => {
