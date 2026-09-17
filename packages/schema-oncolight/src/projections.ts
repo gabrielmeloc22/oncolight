@@ -121,6 +121,7 @@ export function patientProfile(id: string): Projection<PatientProfile | undefine
 
   const p: Projection<PatientProfile | undefined> = {
     name: `patientProfile(${id})`,
+    scope: id,
     fold(ops, schema) {
       const ref = { kind: "patient", id };
       const exists = ops.some((o) => o.entity.kind === "patient" && o.entity.id === id);
@@ -232,6 +233,7 @@ export function sessionList(patientId: string): Projection<SessionSummary[]> {
 
   const p: Projection<SessionSummary[]> = {
     name: `sessionList(${patientId})`,
+    scope: patientId,
     fold(ops) {
       const sessions = eventsOf(ops, "session", patientId).map((session) => {
         const id = session.entity.id;
@@ -360,6 +362,7 @@ export function patientAudit(patientId: string): Projection<AuditEntry[]> {
 
   const p: Projection<AuditEntry[]> = {
     name: `patientAudit(${patientId})`,
+    scope: patientId,
     fold(ops) {
       const retracted = retractedIds(ops);
       return ops

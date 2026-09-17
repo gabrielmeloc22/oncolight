@@ -18,6 +18,12 @@ export type Store<T> = {
 /** A pure fold over the set of operations. */
 export type Projection<T> = {
   readonly name: string;
+  /**
+   * Declares that every operation this projection reads carries this scope, so
+   * folding over that bucket must equal folding over the whole log. Absent means
+   * the projection concerns the whole log and is handed all of it.
+   */
+  readonly scope?: Scope;
   fold(ops: readonly Op[], schema: Schema): T;
 };
 
