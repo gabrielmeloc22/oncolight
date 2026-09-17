@@ -1,3 +1,7 @@
+# Deploy from the repo root: the image builds the pnpm workspace, so the
+#   fly deploy --config apps/mediador/fly.toml
+# build context must be the root, not this directory.
+#
 # Run exactly one machine. The log is a SQLite file on one attached volume;
 # a second machine would get its own empty volume and a divergent log.
 
@@ -5,7 +9,7 @@ app = "oncolight-mediador"
 primary_region = "gru"
 
 [build]
-  dockerfile = "Dockerfile"
+  dockerfile = "apps/mediador/Dockerfile"
 
 [env]
   ONCOLIGHT_PORT = "8080"
