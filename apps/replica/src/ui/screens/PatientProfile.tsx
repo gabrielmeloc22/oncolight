@@ -1,7 +1,9 @@
 import {
   ageAt,
   changeStatus,
+  deathRetraction,
   patientProfile,
+  retractDeath,
   sessionList,
 } from "@multi-class-crdt/schema-oncolight";
 import { Plus } from "lucide-react";
@@ -38,7 +40,10 @@ export function PatientProfile() {
   const record = useRecord();
   const patient = useProjection(patientProfile(id));
   const recordedSessions = useProjection(sessionList(id));
+  const death = useProjection(deathRetraction(id));
   const [confirmingDeath, setConfirmingDeath] = useState(false);
+  const [confirmingRetraction, setConfirmingRetraction] = useState(false);
+  const [retractionReason, setRetractionReason] = useState("");
   const today = useMemo(() => new Date(), []);
 
   if (!patient) return <p className="p-6 text-text-muted">Paciente não encontrado.</p>;
@@ -133,11 +138,46 @@ export function PatientProfile() {
           )}
 
           {terminal ? (
-            // The absorbing state guarantees no later status write displaces it, on any device, but the operation can still be retracted.
-            <p className="text-sm text-text-muted">
-              Nenhuma outra situação registrada depois altera isto, em nenhum aparelho. Corrigir um
-              registro equivocado exige uma retratação, que fica visível no histórico.
-            </p>
+            <div>
+              {/* The absorbing state guarantees no later status write displaces it, on any device, but the operation can still be retracted. */}
+              <p className="mb-3 text-sm text-text-muted">
+                Nenhuma outra situação registrada depois altera isto, em nenhum aparelho. Corrigir
+                um registro equivocado exige uma retratação, que fica visível no histórico.
+              </p>
+
+              {confirmingRetraction ? (
+                <div className="rounded-xl border border-status-deceased/30 bg-status-deceased/5 p-3">
+                  <p className="mb-3 text-sm">
+                    A retratação exige um motivo e fica visível no histórico, ao lado do registro
+                    original. Ao confirmar, o paciente volta para "{STATUS_LABELS[death.resumesAs]}
+                    ".
+                  </p>
+                  <label htmlFor="retraction-reason" className="mb-1 block text-sm text-text-muted">
+                    Motivo da retratação
+                  </label>
+                  <textarea
+                    id="retraction-reason"
+                    value={retractionReason}
+                    onChange={(e) => setRetractionReason(e.target.value)}
+                    className="mb-3 h-20 w-full rounded-xl border border-border p-2 text-sm"
+                  />
+                  <Action
+                    label="Confirmar retratação"
+                    disabled={retractionReason.trim() === ""}
+                    onClick={() => {
+                      record.commit(retractDeath(id, retractionReason, death.deathOpIds));
+                      setConfirmingRetraction(false);
+                      setRetractionReason("");
+                    }}
+                  />
+                </div>
+              ) : (
+                <Action
+                  label="Retratar o registro de óbito"
+                  onClick={() => setConfirmingRetraction(true)}
+                />
+              )}
+            </div>
           ) : (
             <div className="space-y-2">
               {patient.status === "in_treatment" && (
@@ -210,12 +250,21 @@ export function PatientProfile() {
   );
 }
 
-function Action({ label, onClick }: { label: string; onClick: () => void }) {
+function Action({
+  label,
+  onClick,
+  disabled = false,
+}: {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="h-11 w-full rounded-xl border border-border text-sm"
+      disabled={disabled}
+      className="h-11 w-full rounded-xl border border-border text-sm disabled:opacity-50"
     >
       {label}
     </button>

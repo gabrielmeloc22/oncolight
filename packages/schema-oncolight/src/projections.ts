@@ -2,11 +2,13 @@ import {
   type ActorId,
   type AmendmentBody,
   type AmendmentOp,
+  type AttributeOp,
   attributesOf,
   correctionConflicts,
   type EntityRef,
   entitiesOf,
   eventsOf,
+  fieldClassOf,
   groupByScope,
   type Op,
   type OpId,
@@ -14,8 +16,11 @@ import {
   type Projection,
   type ReplicaId,
   resolutionsOf,
+  resolveState,
   retractedIds,
   type Schema,
+  type StateClass,
+  sameEntity,
   UNRESOLVED,
 } from "@multi-class-crdt/engine";
 import {
@@ -163,6 +168,57 @@ export function patientProfile(id: string): Projection<PatientProfile | undefine
     },
   };
   cache.set(id, p);
+  return p;
+}
+
+export type DeathRetraction = {
+  /** Every standing (non-retracted) operation carrying an absorbing status value —
+   *  any one of them keeps the patient deceased, so retracting the death means
+   *  retracting all of them, not just the one displayed. */
+  readonly deathOpIds: readonly OpId[];
+  /** The status that resolves once every one of those is retracted. */
+  readonly resumesAs: Status;
+};
+
+const deathRetractionCache = new Map<string, Projection<DeathRetraction>>();
+
+/**
+ * What retracting this patient's death takes, and what stands after. Reads the raw
+ * `status` operations directly rather than through `resolveState`, since that
+ * function's absorbing branch short-circuits before ever computing a reversible
+ * winner. Memoized by id: `select` identifies projections by reference.
+ */
+export function deathRetraction(patientId: string): Projection<DeathRetraction> {
+  const existing = deathRetractionCache.get(patientId);
+  if (existing) return existing;
+
+  const p: Projection<DeathRetraction> = {
+    name: `deathRetraction(${patientId})`,
+    scope: patientId,
+    fold(ops, schema) {
+      const ref = { kind: "patient", id: patientId };
+      const retracted = retractedIds(ops);
+      const standing = ops.filter(
+        (o): o is AttributeOp =>
+          o.type === "attribute" &&
+          sameEntity(o.entity, ref) &&
+          o.field === "status" &&
+          !retracted.has(o.id),
+      );
+      const fc = fieldClassOf(schema, "patient", "status") as StateClass;
+      const isAbsorbing = (o: AttributeOp) => fc.absorbing.includes(o.value as string);
+      const deathOpIds = standing.filter(isAbsorbing).map((o) => o.id);
+      const resolution = resolveState(
+        standing.filter((o) => !isAbsorbing(o)),
+        fc,
+      );
+      const resumesAs = (
+        resolution && !("unresolved" in resolution) ? resolution.value : "in_treatment"
+      ) as Status;
+      return { deathOpIds, resumesAs };
+    },
+  };
+  deathRetractionCache.set(patientId, p);
   return p;
 }
 

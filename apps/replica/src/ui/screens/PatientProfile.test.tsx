@@ -169,6 +169,76 @@ describe("PatientProfile, a contradictory status", () => {
   });
 });
 
+describe("PatientProfile, retracting a death record", () => {
+  it("requires a typed reason before it will retract anything", async () => {
+    const e = await mount("deceased");
+    await userEvent.click(screen.getByRole("button", { name: "Retratar o registro de óbito" }));
+
+    const note = screen.getByText(/A retratação exige um motivo/);
+    expect(note.textContent).toContain('Ao confirmar, o paciente volta para "Em tratamento".');
+
+    const confirm = screen.getByRole("button", {
+      name: "Confirmar retratação",
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+
+    await userEvent.type(screen.getByLabelText("Motivo da retratação"), "Registro equivocado.");
+    expect(confirm.disabled).toBe(false);
+
+    await userEvent.click(confirm);
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
+  });
+
+  it("returns to whatever reversible situation last stood, not always to in_treatment", async () => {
+    const e = await mount("in_treatment", async (a) => {
+      await a.record.commit(changeStatus("p1", "completed"));
+      await a.record.commit(changeStatus("p1", "deceased"));
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Retratar o registro de óbito" }));
+    const note = screen.getByText(/A retratação exige um motivo/);
+    expect(note.textContent).toContain(
+      'Ao confirmar, o paciente volta para "Tratamento finalizado".',
+    );
+
+    await userEvent.type(
+      screen.getByLabelText("Motivo da retratação"),
+      "Engano de outro aparelho.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar retratação" }));
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("completed");
+  });
+
+  it("withdraws every standing death operation, not only the one shown, when two devices recorded it concurrently", async () => {
+    const e = await mount("deceased", async (a) => {
+      const b = await createEngine({
+        store: memoryStore(),
+        schema: schemaOncoLight,
+        actor: "bruna" as never,
+        replica: "b" as never,
+      });
+      await b.record.commit(changeStatus("p1", "deceased"));
+      await a.replication.import(b.replication.export({}));
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Retratar o registro de óbito" }));
+    await userEvent.type(screen.getByLabelText("Motivo da retratação"), "Duplicidade de registro.");
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar retratação" }));
+
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
+  });
+
+  it("brings back the ordinary situation controls once retracted", async () => {
+    const e = await mount("deceased");
+    await userEvent.click(screen.getByRole("button", { name: "Retratar o registro de óbito" }));
+    await userEvent.type(screen.getByLabelText("Motivo da retratação"), "Registro equivocado.");
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar retratação" }));
+
+    expect(screen.queryByRole("button", { name: "Retratar o registro de óbito" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Registrar óbito" })).toBeDefined();
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
+  });
+});
+
 describe("PatientProfile copy", () => {
   it("spells the section headings with their accents", async () => {
     await mount("in_treatment");

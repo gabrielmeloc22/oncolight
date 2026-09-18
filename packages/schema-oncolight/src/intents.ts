@@ -1,4 +1,11 @@
-import { amend, attribute, event, newOpId, type OpDraft } from "@multi-class-crdt/engine";
+import {
+  amend,
+  attribute,
+  event,
+  newOpId,
+  type OpDraft,
+  type OpId,
+} from "@multi-class-crdt/engine";
 import {
   type ApplicationPayload,
   type AssessmentPayload,
@@ -39,6 +46,16 @@ export function updatePatient(id: string, fields: PatientFields): OpDraft[] {
 
 export function changeStatus(id: string, status: Status): OpDraft[] {
   return [attribute(ref(id), id, "status", status)];
+}
+
+// Ids come from the caller (a projection): a draft is a pure function over its
+// arguments and cannot read the log to find the standing death operations itself.
+// One retraction per id — the absorbing flag is set by any one of them, so
+// withdrawing only the displayed operation would leave the patient still deceased.
+export function retractDeath(id: string, reason: string, deathOpIds: readonly OpId[]): OpDraft[] {
+  const trimmed = reason.trim();
+  if (trimmed === "") return [];
+  return deathOpIds.map((opId) => amend(ref(id), id, opId, { retracts: { reason: trimmed } }));
 }
 
 export type SessionDraft = {

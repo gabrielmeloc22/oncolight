@@ -3,6 +3,7 @@ import {
   type EventDraft,
   newOpId,
   type OpDraft,
+  type OpId,
 } from "@multi-class-crdt/engine";
 import { describe, expect, it } from "vitest";
 import { type GeneralSignsPayload, UNANSWERED } from "./entities.js";
@@ -11,6 +12,7 @@ import {
   blankSessionDraft,
   draftFromSession,
   recordSession,
+  retractDeath,
   type SessionDraft,
 } from "./intents.js";
 import type { SessionDetail } from "./projections.js";
@@ -253,5 +255,33 @@ describe("draftFromSession", () => {
         },
       },
     });
+  });
+});
+
+describe("retractDeath", () => {
+  it("emits one retraction per standing death operation", () => {
+    const ids = ["op1", "op2"] as OpId[];
+    const drafts = retractDeath("p1", "Duplicidade de registro.", ids);
+
+    expect(drafts).toHaveLength(2);
+    for (const [i, draft] of drafts.entries()) {
+      expect(draft).toMatchObject({
+        type: "amendment",
+        scope: "p1",
+        entity: { kind: "patient", id: "p1" },
+        target: ids[i],
+        payload: { retracts: { reason: "Duplicidade de registro." } },
+      });
+    }
+  });
+
+  it("emits nothing for an empty or blank reason — no reason, no operation", () => {
+    const ids = ["op1"] as OpId[];
+    expect(retractDeath("p1", "", ids)).toEqual([]);
+    expect(retractDeath("p1", "   ", ids)).toEqual([]);
+  });
+
+  it("emits nothing when there is no standing death operation to retract", () => {
+    expect(retractDeath("p1", "Registro equivocado.", [])).toEqual([]);
   });
 });

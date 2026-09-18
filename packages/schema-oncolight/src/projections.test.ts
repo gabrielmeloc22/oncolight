@@ -11,9 +11,10 @@ import {
 import { describe, expect, it } from "vitest";
 import { type Answered, UNANSWERED } from "./entities.js";
 import { OAG_CATEGORIES } from "./instruments.js";
-import { changeStatus, createPatient, updatePatient } from "./intents.js";
+import { changeStatus, createPatient, retractDeath, updatePatient } from "./intents.js";
 import {
   ageAt,
+  deathRetraction,
   divergenceReview,
   oagTotal,
   patientAudit,
@@ -245,6 +246,95 @@ describe("a recorded death", () => {
 
     expect(e.record.select(patientProfile("p1")).get()?.status).toBe("deceased");
     expect(e.record.select(patientAudit("p1")).get()).toHaveLength(4);
+  });
+
+  it("retracting withdraws every standing death operation, not only the displayed one", async () => {
+    // Two devices record the death without having seen each other — both operations stand.
+    const a = await replica("a");
+    await a.record.commit(createPatient("p1", { name: "Ana" }));
+    const b = await replica("b");
+    await b.replication.import(a.replication.export({}));
+    await a.record.commit(changeStatus("p1", "deceased"));
+    await b.record.commit(changeStatus("p1", "deceased"));
+    await a.replication.import(b.replication.export(a.replication.vv()));
+
+    expect(a.record.select(patientProfile("p1")).get()?.status).toBe("deceased");
+    const preview = a.record.select(deathRetraction("p1")).get();
+    expect(preview.deathOpIds).toHaveLength(2);
+
+    await a.record.commit(retractDeath("p1", "Duplicidade de registro.", preview.deathOpIds));
+
+    expect(a.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
+  });
+
+  it("returns to whatever reversible situation last stood", async () => {
+    const e = await replica("a");
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(changeStatus("p1", "completed"));
+    await e.record.commit(changeStatus("p1", "deceased"));
+
+    const preview = e.record.select(deathRetraction("p1")).get();
+    expect(preview.resumesAs).toBe("completed");
+
+    await e.record.commit(retractDeath("p1", "Engano de outra sessão.", preview.deathOpIds));
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("completed");
+  });
+
+  it("returns to the default situation when nothing reversible ever stood", async () => {
+    const e = await replica("a");
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(changeStatus("p1", "deceased"));
+
+    const preview = e.record.select(deathRetraction("p1")).get();
+    expect(preview.resumesAs).toBe("in_treatment");
+
+    await e.record.commit(retractDeath("p1", "Registro equivocado.", preview.deathOpIds));
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
+  });
+
+  it("puts every retraction on the audit trail, each reason readable, the originals struck through", async () => {
+    const a = await replica("a");
+    await a.record.commit(createPatient("p1", { name: "Ana" }));
+    const b = await replica("b");
+    await b.replication.import(a.replication.export({}));
+    await a.record.commit(changeStatus("p1", "deceased"));
+    await b.record.commit(changeStatus("p1", "deceased"));
+    await a.replication.import(b.replication.export(a.replication.vv()));
+
+    const preview = a.record.select(deathRetraction("p1")).get();
+    await a.record.commit(retractDeath("p1", "Duplicidade de registro.", preview.deathOpIds));
+
+    const trail = a.record.select(patientAudit("p1")).get();
+    for (const deathId of preview.deathOpIds) {
+      expect(trail.find((entry) => entry.opId === deathId)?.retracted).toBe(true);
+      expect(trail.find((entry) => entry.amends === deathId)?.summary).toBe(
+        "Retratação do registro de paciente: Duplicidade de registro.",
+      );
+    }
+  });
+
+  it("is not restored by retracting the retraction — retraction is monotonic", async () => {
+    const e = await replica("a");
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(changeStatus("p1", "deceased"));
+    const death = deathEntry(e);
+
+    await e.record.commit([amend(ref, "p1", death.id, { retracts: { reason: "Engano." } })]);
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
+
+    const retraction = e.record
+      .history(ref)
+      .get()
+      .find((o) => o.type === "amendment" && o.target === death.id);
+    if (!retraction) throw new Error("expected the retraction to be in the trail");
+
+    // Unlike retracting a correction (`replaces`), retracting a `retracts` never
+    // un-retracts its target: `retractedIds` doesn't check whether the retraction itself stands.
+    await e.record.commit([
+      amend(ref, "p1", retraction.id, { retracts: { reason: "Retratação feita por engano." } }),
+    ]);
+
+    expect(e.record.select(patientProfile("p1")).get()?.status).toBe("in_treatment");
   });
 });
 
