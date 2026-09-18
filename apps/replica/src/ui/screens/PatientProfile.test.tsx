@@ -125,6 +125,50 @@ describe("PatientProfile", () => {
   });
 });
 
+describe("PatientProfile, a contradictory status", () => {
+  it("surfaces contradictory situation writes as a finding, not a task, linking to the history", async () => {
+    const a = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "ana" as never,
+      replica: "aparelho-1" as never,
+    });
+    await a.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    await a.record.commit(changeStatus("p1", "completed"));
+    const b = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "bruna" as never,
+      replica: "aparelho-2" as never,
+    });
+    await b.record.commit(changeStatus("p1", "in_treatment"));
+    await a.replication.import(b.replication.export({}));
+
+    render(
+      <MemoryRouter initialEntries={["/patients/p1"]}>
+        <EngineTestProvider engine={a}>
+          <Routes>
+            <Route path="/patients/:id" element={<PatientProfile />} />
+          </Routes>
+        </EngineTestProvider>
+      </MemoryRouter>,
+    );
+
+    const note = screen.getByText(/Houve registros contraditórios de situação/);
+    expect(note.textContent).toContain(
+      "Houve registros contraditórios de situação para este paciente, feitos por pessoas " +
+        "diferentes. O registro atual permanece válido; veja os detalhes no",
+    );
+    const link = screen.getByRole("link", { name: "histórico do paciente" });
+    expect(link.getAttribute("href")).toBe("/patients/p1/history");
+  });
+
+  it("says nothing when the situation was never written concurrently", async () => {
+    await mount("in_treatment");
+    expect(screen.queryByText(/registros contraditórios/)).toBeNull();
+  });
+});
+
 describe("PatientProfile copy", () => {
   it("spells the section headings with their accents", async () => {
     await mount("in_treatment");

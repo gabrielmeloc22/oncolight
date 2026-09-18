@@ -1,4 +1,6 @@
+import { amend, type ReplicaId } from "@multi-class-crdt/engine";
 import {
+  type CorrectionCandidate,
   type CorrectionDivergence,
   type DivergenceCandidate,
   type DivergenceReviewRow,
@@ -8,20 +10,15 @@ import {
 } from "@multi-class-crdt/schema-oncolight";
 import { useState } from "react";
 import { useProjection, useRecord } from "../../engine-context.js";
+import { thisReplicaId } from "../../identity.js";
 import { BackLink } from "../BackLink.js";
 import { patientFieldLabel } from "../patient-fields.js";
 
-// A recorded death is absorbing (see schema.ts); a button offering to "choose away"
-// an óbito would misrepresent what resolving actually does.
-const STATUS_EXPLANATION =
-  "Um óbito registrado não é substituído por escrita posterior. Somente uma retratação " +
-  "explícita desfaz esse registro, e ela fica visível no histórico do paciente.";
-
-// Two corrections of the same operation read as a different situation than two
-// competing values, and need their own review design — not built here.
+// Keeping one candidate now causally dominates the other, so the divergence clears
+// on every replica the same way a value divergence does.
 const CORRECTION_EXPLANATION =
-  "Duas pessoas corrigiram o mesmo registro de formas diferentes. Esta tela ainda não " +
-  "permite escolher entre elas; reveja o histórico do paciente para decidir.";
+  "Duas pessoas corrigiram o mesmo registro de formas diferentes. Escolha qual correção " +
+  "deve valer — a outra continua visível no histórico do paciente.";
 
 function formatWhen(at: number): string {
   return new Date(at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
@@ -36,8 +33,26 @@ function rowTitle(row: DivergenceReviewRow): string {
   return `${row.patientName} · ${subject}`;
 }
 
+type PatientGroup = {
+  readonly patientId: string;
+  readonly patientName: string;
+  readonly rows: readonly DivergenceReviewRow[];
+};
+
+// divergenceReview already sorts by patient, so a single pass groups adjacent rows.
+function groupByPatient(rows: readonly DivergenceReviewRow[]): PatientGroup[] {
+  const groups: { patientId: string; patientName: string; rows: DivergenceReviewRow[] }[] = [];
+  for (const row of rows) {
+    const last = groups[groups.length - 1];
+    if (last && last.patientId === row.patientId) last.rows.push(row);
+    else groups.push({ patientId: row.patientId, patientName: row.patientName, rows: [row] });
+  }
+  return groups;
+}
+
 export function DivergenceReview() {
   const rows = useProjection(divergenceReview);
+  const groups = groupByPatient(rows);
 
   return (
     <div>
@@ -46,17 +61,22 @@ export function DivergenceReview() {
         <h1 className="font-display text-2xl">Divergências</h1>
       </header>
 
-      <section className="space-y-3 p-4">
-        {rows.length === 0 ? (
+      <div className="space-y-4 p-4">
+        {groups.length === 0 ? (
           <p className="text-sm text-text-muted">Nenhuma divergência aguardando revisão.</p>
         ) : (
-          <ul className="space-y-3">
-            {rows.map((row) => (
-              <DivergenceRow key={rowKey(row)} row={row} />
-            ))}
-          </ul>
+          groups.map((group) => (
+            <section key={group.patientId}>
+              <h2 className="mb-2 text-sm text-text-muted">{group.patientName}</h2>
+              <ul className="space-y-3">
+                {group.rows.map((row) => (
+                  <DivergenceRow key={rowKey(row)} row={row} />
+                ))}
+              </ul>
+            </section>
+          ))
         )}
-      </section>
+      </div>
     </div>
   );
 }
@@ -80,23 +100,46 @@ function DivergenceRow({ row }: { readonly row: DivergenceReviewRow }) {
   );
 }
 
+// The actor is a fresh id minted at login (see Login.tsx), never tied to a real name —
+// showing it would just be a second hash. The device is legible as one bit: this one, or another one.
+function deviceLabel(replica: ReplicaId): string {
+  return replica === thisReplicaId() ? "Este aparelho" : "Outro aparelho";
+}
+
 function CandidateInfo({ candidate }: { readonly candidate: DivergenceCandidate }) {
   return (
     <p className="text-xs text-text-muted">
-      {candidate.actor} · Aparelho {candidate.replica} · {formatWhen(candidate.at)}
+      {deviceLabel(candidate.replica)} · {formatWhen(candidate.at)}
     </p>
   );
 }
 
 function CorrectionBody({ row }: { readonly row: CorrectionDivergence }) {
+  const record = useRecord();
+
+  async function resolve(candidate: CorrectionCandidate) {
+    await record.commit([amend(row.entity, row.patientId, row.target, candidate.payload)]);
+  }
+
   return (
     <div className="mt-3 space-y-2">
       <p className="text-sm text-text-muted">{CORRECTION_EXPLANATION}</p>
+      <div className="rounded-xl border border-border p-2">
+        <p className="text-xs text-text-muted">Registro original</p>
+        <p className="text-sm text-text">{String(row.original.value)}</p>
+      </div>
       <ul className="space-y-2">
         {row.candidates.map((c) => (
           <li key={c.opId} className="rounded-xl border border-border p-2">
             <p className="text-sm text-text">{String(c.value)}</p>
             <CandidateInfo candidate={c} />
+            <button
+              type="button"
+              onClick={() => void resolve(c)}
+              className="mt-1 text-xs text-brand-600"
+            >
+              Manter esta correção
+            </button>
           </li>
         ))}
       </ul>
@@ -107,7 +150,6 @@ function CorrectionBody({ row }: { readonly row: CorrectionDivergence }) {
 function ValueBody({ row }: { readonly row: ValueDivergence }) {
   const record = useRecord();
   const [customValue, setCustomValue] = useState("");
-  const readOnly = row.field === "status";
   const label = patientFieldLabel(row.field);
 
   async function resolve(value: string) {
@@ -116,7 +158,6 @@ function ValueBody({ row }: { readonly row: ValueDivergence }) {
 
   return (
     <div className="mt-3 space-y-2">
-      {readOnly && <p className="text-sm text-text-muted">{STATUS_EXPLANATION}</p>}
       <ul className="space-y-2">
         {row.candidates.map((c) => (
           <li key={c.opId} className="rounded-xl border border-border p-2">
@@ -129,41 +170,37 @@ function ValueBody({ row }: { readonly row: ValueDivergence }) {
               )}
             </p>
             <CandidateInfo candidate={c} />
-            {!readOnly && (
-              <button
-                type="button"
-                onClick={() => void resolve(String(c.value))}
-                className="mt-1 text-xs text-brand-600"
-              >
-                Manter este
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => void resolve(String(c.value))}
+              className="mt-1 text-xs text-brand-600"
+            >
+              Manter este
+            </button>
           </li>
         ))}
       </ul>
 
-      {!readOnly && (
-        <form
-          onSubmit={(ev) => {
-            ev.preventDefault();
-            void resolve(customValue);
-          }}
-          className="flex gap-2"
+      <form
+        onSubmit={(ev) => {
+          ev.preventDefault();
+          void resolve(customValue);
+        }}
+        className="flex gap-2"
+      >
+        <input
+          value={customValue}
+          onChange={(ev) => setCustomValue(ev.target.value)}
+          aria-label={`Novo valor para ${label}`}
+          className="h-9 min-w-0 flex-1 rounded-lg border border-border px-2 text-sm text-text"
+        />
+        <button
+          type="submit"
+          className="whitespace-nowrap rounded-lg border border-border px-3 text-sm text-text"
         >
-          <input
-            value={customValue}
-            onChange={(ev) => setCustomValue(ev.target.value)}
-            aria-label={`Novo valor para ${label}`}
-            className="h-9 flex-1 rounded-lg border border-border px-2 text-sm text-text"
-          />
-          <button
-            type="submit"
-            className="whitespace-nowrap rounded-lg border border-border px-3 text-sm text-text"
-          >
-            Escrever outro valor
-          </button>
-        </form>
-      )}
+          Escrever outro valor
+        </button>
+      </form>
     </div>
   );
 }

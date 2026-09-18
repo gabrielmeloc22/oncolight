@@ -43,6 +43,11 @@ export type SyncState =
       readonly syncNow: () => Promise<void>;
     };
 
+// A status divergence is already permanently resolved (see schema.ts) — never something to hand a human.
+export function isActionableDivergence(d: Divergence): boolean {
+  return !(d.kind === "value" && d.field === "status");
+}
+
 const Ctx = createContext<SyncState | undefined>(undefined);
 
 const NETWORK_FAILURE_COPY =

@@ -1,6 +1,7 @@
 import { amend, createEngine, type Engine, event, memoryStore } from "@multi-class-crdt/engine";
 import {
   createPatient,
+  patientAudit,
   patientProfile,
   schemaOncoLight,
   updatePatient,
@@ -8,7 +9,7 @@ import {
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EngineTestProvider } from "../../engine-context.js";
 import { DivergenceReview } from "./DivergenceReview.js";
 
@@ -41,13 +42,37 @@ async function concurrentPatientWrite(field: string, valueA: string, valueB: str
   return a;
 }
 
+// Two engines that concurrently correct the same operation, never having seen each other's amendment.
+async function concurrentCorrection() {
+  const a = await engineAs("ana", "aparelho-1");
+  await a.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
+  await a.record.commit(createPatient("p1", { name: "Ana" }));
+  const original = a.replication.export({}).find((op) => op.entity.kind === "session");
+  if (!original) throw new Error("expected the session event to be in the log");
+
+  const b = await engineAs("bruna", "aparelho-2");
+  await b.replication.import([original]);
+  await a.record.commit([
+    amend({ kind: "session", id: "s1" }, "p1", original.id, { replaces: { date: "2026-09-02" } }),
+  ]);
+  await b.record.commit([
+    amend({ kind: "session", id: "s1" }, "p1", original.id, { replaces: { date: "2026-09-03" } }),
+  ]);
+  await a.replication.import(b.replication.export(a.replication.vv()));
+  return a;
+}
+
 describe("DivergenceReview", () => {
+  // Mirrors production: thisReplicaId() is what createEngine's own replica is built from.
+  beforeEach(() => localStorage.setItem("oncolight.replica.id", "aparelho-1"));
+  afterEach(() => localStorage.clear());
+
   it("says so when there is nothing to review", async () => {
     mount(await engineAs("ana", "aparelho-1"));
     expect(screen.getByText("Nenhuma divergência aguardando revisão.")).toBeDefined();
   });
 
-  it("lists a value divergence, expandable to both candidates with author, device and the displayed one marked", async () => {
+  it("lists a value divergence, expandable to both candidates with device and the displayed one marked", async () => {
     const e = await concurrentPatientWrite("diagnosis", "LLA", "LMA");
     mount(e);
 
@@ -55,8 +80,8 @@ describe("DivergenceReview", () => {
 
     expect(screen.getByText("LLA")).toBeDefined();
     expect(screen.getByText("LMA")).toBeDefined();
-    expect(screen.getByText(/ana · Aparelho aparelho-1/)).toBeDefined();
-    expect(screen.getByText(/bruna · Aparelho aparelho-2/)).toBeDefined();
+    expect(screen.getByText(/Este aparelho · /)).toBeDefined();
+    expect(screen.getByText(/Outro aparelho · /)).toBeDefined();
     expect(screen.getByText("Exibido")).toBeDefined();
   });
 
@@ -96,7 +121,7 @@ describe("DivergenceReview", () => {
     expect(screen.getByText("Ana · sex")).toBeDefined();
   });
 
-  it("renders a status divergence read-only, with no way to resolve it", async () => {
+  it("keeps a status divergence off the list entirely — the record already stands", async () => {
     const a = await engineAs("ana", "aparelho-1");
     await a.record.commit(createPatient("p1", { name: "Ana" }));
     await a.record.commit(updatePatient("p1", { status: "completed" }));
@@ -105,50 +130,64 @@ describe("DivergenceReview", () => {
     await a.replication.import(b.replication.export({}));
     mount(a);
 
-    await userEvent.click(screen.getByText("Ana · status"));
-
-    expect(
-      screen.getByText(
-        "Um óbito registrado não é substituído por escrita posterior. Somente uma retratação " +
-          "explícita desfaz esse registro, e ela fica visível no histórico do paciente.",
-      ),
-    ).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Manter este" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Escrever outro valor" })).toBeNull();
+    expect(screen.getByText("Nenhuma divergência aguardando revisão.")).toBeDefined();
   });
 
-  it("renders a correction conflict read-only, counted but not actionable", async () => {
-    const a = await engineAs("ana", "aparelho-1");
-    await a.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
-    await a.record.commit(createPatient("p1", { name: "Ana" }));
-    const original = a.replication.export({}).find((op) => op.entity.kind === "session");
-    if (!original) throw new Error("expected the session event to be in the log");
+  describe("a correction conflict", () => {
+    it("shows what each competing correction actually changed, alongside the original value", async () => {
+      const a = await concurrentCorrection();
+      mount(a);
 
-    const b = await engineAs("bruna", "aparelho-2");
-    await b.replication.import([original]);
-    await a.record.commit([
-      amend({ kind: "session", id: "s1" }, "p1", original.id, {
-        replaces: { date: "2026-09-02" },
-      }),
-    ]);
-    await b.record.commit([
-      amend({ kind: "session", id: "s1" }, "p1", original.id, {
-        replaces: { date: "2026-09-03" },
-      }),
-    ]);
-    await a.replication.import(b.replication.export(a.replication.vv()));
-    mount(a);
+      await userEvent.click(screen.getByText("Ana · Correção de registro"));
 
-    await userEvent.click(screen.getByText("Ana · Correção de registro"));
+      expect(screen.getByText("date: 2026-09-01")).toBeDefined();
+      expect(screen.getByText("date: 2026-09-02")).toBeDefined();
+      expect(screen.getByText("date: 2026-09-03")).toBeDefined();
+      expect(screen.getAllByRole("button", { name: "Manter esta correção" })).toHaveLength(2);
+      expect(screen.queryByRole("button", { name: "Escrever outro valor" })).toBeNull();
+    });
 
-    expect(
-      screen.getByText(
-        "Duas pessoas corrigiram o mesmo registro de formas diferentes. Esta tela ainda não " +
-          "permite escolher entre elas; reveja o histórico do paciente para decidir.",
-      ),
-    ).toBeDefined();
-    expect(screen.getAllByText("Correção do registro de sessão")).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "Manter este" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Escrever outro valor" })).toBeNull();
+    it("resolves by keeping one correction: the divergence clears, and the losing one survives in the audit trail", async () => {
+      const a = await concurrentCorrection();
+      mount(a);
+
+      await userEvent.click(screen.getByText("Ana · Correção de registro"));
+      const row = screen.getByText("date: 2026-09-03").closest("li");
+      if (!row) throw new Error("expected the candidate row");
+      await userEvent.click(within(row).getByRole("button", { name: "Manter esta correção" }));
+
+      await waitFor(() =>
+        expect(screen.getByText("Nenhuma divergência aguardando revisão.")).toBeDefined(),
+      );
+
+      // Two original corrections plus the one just committed to settle it — none deleted, none retracted.
+      const trail = a.record.select(patientAudit("p1")).get();
+      const corrections = trail.filter(
+        (entry) => entry.type === "amendment" && entry.kind === "session",
+      );
+      expect(corrections).toHaveLength(3);
+      expect(corrections.every((entry) => !entry.retracted)).toBe(true);
+    });
+  });
+
+  describe("grouped by patient", () => {
+    it("shows one section per patient, with their own divergences beneath", async () => {
+      const a = await engineAs("ana", "aparelho-1");
+      await a.record.commit(createPatient("p1", { name: "Ana", diagnosis: "LLA" }));
+      await a.record.commit(createPatient("p2", { name: "Lucas", diagnosis: "LMA" }));
+      const b = await engineAs("bruna", "aparelho-2");
+      await b.record.commit(createPatient("p1", { diagnosis: "LMC" }));
+      await b.record.commit(createPatient("p2", { diagnosis: "LLC" }));
+      await a.replication.import(b.replication.export({}));
+      mount(a);
+
+      const anaSection = screen.getByRole("heading", { name: "Ana" }).closest("section");
+      const lucasSection = screen.getByRole("heading", { name: "Lucas" }).closest("section");
+      if (!anaSection || !lucasSection) throw new Error("expected a section per patient");
+
+      expect(within(anaSection).getByText("Ana · Diagnóstico")).toBeDefined();
+      expect(within(lucasSection).getByText("Lucas · Diagnóstico")).toBeDefined();
+      expect(within(anaSection).queryByText("Lucas · Diagnóstico")).toBeNull();
+    });
   });
 });

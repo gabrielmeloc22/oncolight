@@ -113,6 +113,17 @@ export function PatientProfile() {
 
           <p className="mb-3 text-sm">{STATUS_LABELS[patient.status] ?? patient.status}</p>
 
+          {patient.statusContradiction && (
+            <p className="mb-3 text-sm text-text-muted">
+              Houve registros contraditórios de situação para este paciente, feitos por pessoas
+              diferentes. O registro atual permanece válido; veja os detalhes no{" "}
+              <Link to={`/patients/${id}/history`} className="text-brand-600">
+                histórico do paciente
+              </Link>
+              .
+            </p>
+          )}
+
           {patient.status === "unresolved" && (
             <p className="mb-3 text-sm text-text-muted">
               Este aparelho não reconhece a situação registrada para este paciente — ela pode ter

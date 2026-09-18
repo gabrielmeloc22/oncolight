@@ -118,6 +118,31 @@ describe("patientProfile", () => {
     expect(status).not.toBe("in_treatment");
     expect(status).toBe("unresolved");
   });
+
+  it("flags a contradictory status without picking a side, and stays quiet when there is none", async () => {
+    const a = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "ana" as never,
+      replica: "a" as never,
+    });
+    await a.record.commit(createPatient("p1", { name: "Ana" }));
+    await a.record.commit(changeStatus("p1", "completed"));
+    const b = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "bruna" as never,
+      replica: "b" as never,
+    });
+    await b.record.commit(changeStatus("p1", "in_treatment"));
+    await a.replication.import(b.replication.export({}));
+
+    expect(a.record.select(patientProfile("p1")).get()?.statusContradiction).toBe(true);
+
+    await a.record.commit(createPatient("p2", { name: "Lucas" }));
+    await a.record.commit(changeStatus("p2", "in_treatment"));
+    expect(a.record.select(patientProfile("p2")).get()?.statusContradiction).toBe(false);
+  });
 });
 
 /**
@@ -667,6 +692,26 @@ describe("divergenceReview", () => {
     expect(row.candidates.every((c) => typeof c.value === "string" && c.value.length > 0)).toBe(
       true,
     );
+
+    // The original value and both competing values must be individually visible, not
+    // collapsed into the same boilerplate label — that opacity is the bug being fixed.
+    expect(row.original.value).toBe("date: 2026-09-01");
+    expect(row.candidates.map((c) => c.value).sort()).toEqual([
+      "date: 2026-09-02",
+      "date: 2026-09-03",
+    ]);
+    expect(row.candidates.every((c) => "replaces" in c.payload)).toBe(true);
+  });
+
+  it("never lists a status divergence: the record already stands, nothing to review", async () => {
+    const a = await engineAs("ana", "aparelho-1");
+    await a.record.commit(createPatient("p1", { name: "Ana" }));
+    await a.record.commit(updatePatient("p1", { status: "completed" }));
+    const b = await engineAs("bruna", "aparelho-2");
+    await b.record.commit(updatePatient("p1", { status: "in_treatment" }));
+    await a.replication.import(b.replication.export({}));
+
+    expect(a.record.select(divergenceReview).get()).toEqual([]);
   });
 
   it("reports nothing once the field write history is purely sequential", async () => {

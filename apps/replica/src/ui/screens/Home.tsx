@@ -2,7 +2,7 @@ import { patientList, recentSessions } from "@multi-class-crdt/schema-oncolight"
 import { RefreshCw, Sparkles } from "lucide-react";
 import { Link } from "react-router";
 import { useProjection } from "../../engine-context.js";
-import { useSyncState } from "../../sync-context.js";
+import { isActionableDivergence, useSyncState } from "../../sync-context.js";
 import { Logo } from "../Logo.js";
 
 /** ISO day, in the device's own timezone rather than UTC. */
@@ -45,7 +45,8 @@ export function Home({ actorName }: { actorName: string }) {
   const syncState = useSyncState();
   const { pendingToPublish } = syncState;
   // Divergences only exist once a pull has run — "not-registered" carries a real zero.
-  const divergenceCount = syncState.status === "ready" ? syncState.divergences.length : 0;
+  const divergenceCount =
+    syncState.status === "ready" ? syncState.divergences.filter(isActionableDivergence).length : 0;
   const inTreatment = patients.filter((p) => p.status === "in_treatment").length;
   // Counted apart from Em tratamento — this replica can't read their situation, so counting them as treated would be unrecorded fact.
   const unresolved = patients.filter((p) => p.status === "unresolved").length;

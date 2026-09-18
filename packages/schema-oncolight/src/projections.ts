@@ -1,5 +1,7 @@
 import {
   type ActorId,
+  type AmendmentBody,
+  type AmendmentOp,
   attributesOf,
   correctionConflicts,
   type EntityRef,
@@ -13,6 +15,7 @@ import {
   type ReplicaId,
   resolutionsOf,
   retractedIds,
+  type Schema,
   UNRESOLVED,
 } from "@multi-class-crdt/engine";
 import {
@@ -51,7 +54,11 @@ export type PatientSummary = {
   readonly sessions: number;
 };
 
-export type PatientProfile = PatientSummary & Record<string, unknown>;
+export type PatientProfile = PatientSummary &
+  Record<string, unknown> & {
+    /** Two people recorded different situations concurrently; the current one already stands. */
+    readonly statusContradiction: boolean;
+  };
 
 // A retracted session doesn't count.
 function countSessions(ops: readonly Op[], patientId: string): number {
@@ -65,6 +72,12 @@ const text = (v: unknown): string => (typeof v === "string" ? v : "");
 function statusOf(a: Record<string, unknown>): Status | "unresolved" {
   if (a.status === UNRESOLVED) return "unresolved";
   return (text(a.status) || "in_treatment") as Status;
+}
+
+// Same signal divergenceReview uses to spot a status divergence, scoped to one patient.
+function hasStatusContradiction(ops: readonly Op[], ref: EntityRef, schema: Schema): boolean {
+  const r = resolutionsOf(ops, ref, schema).get("status");
+  return r !== undefined && !("unresolved" in r) && r.concurrent.length > 0;
 }
 
 export const patientList: Projection<PatientSummary[]> = {
@@ -145,6 +158,7 @@ export function patientProfile(id: string): Projection<PatientProfile | undefine
         birthDate: text(a.birthDate),
         status: statusOf(a),
         sessions: countSessions(ops, id),
+        statusContradiction: hasStatusContradiction(ops, ref, schema),
       };
     },
   };
@@ -359,6 +373,34 @@ function auditSummary(op: Op): string {
   }
 }
 
+// Same per-kind treatment as auditSummary, but renders what was recorded instead of naming the change.
+function auditDetail(op: Op): string {
+  switch (op.type) {
+    case "event":
+      return fieldsOf(op.payload);
+    case "attribute":
+      return fieldsOf({ [op.field]: op.value });
+    case "amendment":
+      return "retracts" in op.payload
+        ? `Retirado: ${op.payload.retracts.reason}`
+        : fieldsOf(op.payload.replaces);
+    case "fusion":
+      return auditSummary(op);
+  }
+}
+
+// `session` links a payload to its session, not a value someone changed.
+function fieldsOf(payload: Readonly<Record<string, unknown>>): string {
+  return Object.entries(payload)
+    .filter(([key]) => key !== "session")
+    .map(([key, value]) => {
+      const rendered =
+        typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
+      return `${key}: ${rendered}`;
+    })
+    .join(", ");
+}
+
 const patientAuditCache = new Map<string, Projection<AuditEntry[]>>();
 
 /**
@@ -413,17 +455,26 @@ export type DivergenceCandidate = {
 export type ValueDivergence = {
   readonly kind: "value";
   readonly entity: EntityRef;
+  readonly patientId: string;
   readonly patientName: string;
   readonly field: string;
   readonly candidates: readonly DivergenceCandidate[];
 };
 
+export type CorrectionCandidate = DivergenceCandidate & {
+  /** Raw enough to recommit verbatim: keeping a candidate means causally dominating every competitor with this same payload. */
+  readonly payload: AmendmentBody;
+};
+
 export type CorrectionDivergence = {
   readonly kind: "correction";
   readonly entity: EntityRef;
+  readonly patientId: string;
   readonly patientName: string;
   readonly target: OpId;
-  readonly candidates: readonly DivergenceCandidate[];
+  /** The pre-correction value, for comparison; never a candidate to keep. */
+  readonly original: DivergenceCandidate;
+  readonly candidates: readonly CorrectionCandidate[];
 };
 
 export type DivergenceReviewRow = ValueDivergence | CorrectionDivergence;
@@ -459,6 +510,8 @@ export const divergenceReview: Projection<DivergenceReviewRow[]> = {
 
         for (const [field, r] of resolutions) {
           if ("unresolved" in r || r.concurrent.length === 0) continue;
+          // A recorded status already stands permanently (see schema.ts); nothing to review.
+          if (field === "status") continue;
           // Every id here comes straight from this same `ops` array — always found.
           const candidates = [r.winner, ...r.concurrent]
             .map((id) => byId.get(id)!)
@@ -473,33 +526,53 @@ export const divergenceReview: Projection<DivergenceReviewRow[]> = {
               }),
             )
             .sort(byAt);
-          rows.push({ kind: "value", entity, patientName, field, candidates });
+          rows.push({
+            kind: "value",
+            entity,
+            patientId: entity.id,
+            patientName,
+            field,
+            candidates,
+          });
         }
       }
 
       for (const c of correctionConflicts(bucket)) {
-        const patientId = byId.get(c.target)!.scope;
+        const targetOp = byId.get(c.target)!;
+        const patientId = targetOp.scope;
         const patientName = text(
           attributesOf(bucket, { kind: "patient", id: patientId }, schema).name,
         );
+        const original: DivergenceCandidate = {
+          opId: targetOp.id,
+          value: auditDetail(targetOp),
+          actor: targetOp.actor,
+          replica: targetOp.replica,
+          at: targetOp.at,
+          displayed: false,
+        };
         const candidates = c.ops
           .map((id) => byId.get(id)!)
           .map(
-            (op): DivergenceCandidate => ({
+            (op): CorrectionCandidate => ({
               opId: op.id,
-              value: auditSummary(op),
+              value: auditDetail(op),
               actor: op.actor,
               replica: op.replica,
               at: op.at,
               // None is privileged — unlike a value row, no candidate here is "the" display.
               displayed: false,
+              // correctionConflicts only ever returns amendment op ids.
+              payload: (op as AmendmentOp).payload,
             }),
           )
           .sort(byAt);
         rows.push({
           kind: "correction",
           entity: c.entity,
+          patientId,
           patientName,
+          original,
           target: c.target,
           candidates,
         });

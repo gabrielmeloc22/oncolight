@@ -188,13 +188,36 @@ describe("SyncStatus", () => {
             {
               kind: "value",
               entity: { kind: "patient", id: "p1" },
-              field: "status",
+              field: "diagnosis",
               ops: ["op-2" as never],
             },
           ],
         }),
       );
       expect(screen.getByText("2 divergências aguardando revisão humana.")).toBeDefined();
+    });
+
+    // A status divergence is already permanently resolved (see schema.ts) — never a human's to review.
+    it("does not count a status divergence, since the record already stands", () => {
+      mount(
+        ready({
+          divergences: [
+            {
+              kind: "value",
+              entity: { kind: "patient", id: "p1" },
+              field: "name",
+              ops: ["op-1" as never],
+            },
+            {
+              kind: "value",
+              entity: { kind: "patient", id: "p1" },
+              field: "status",
+              ops: ["op-2" as never],
+            },
+          ],
+        }),
+      );
+      expect(screen.getByText("1 divergência aguardando revisão humana.")).toBeDefined();
     });
 
     it("the three section headings", () => {
