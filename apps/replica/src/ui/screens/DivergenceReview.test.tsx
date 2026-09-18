@@ -76,7 +76,7 @@ describe("DivergenceReview", () => {
     const e = await concurrentPatientWrite("diagnosis", "LLA", "LMA");
     mount(e);
 
-    await userEvent.click(screen.getByText("Ana · Diagnóstico"));
+    await userEvent.click(screen.getByText("Diagnóstico"));
 
     expect(screen.getByText("LLA")).toBeDefined();
     expect(screen.getByText("LMA")).toBeDefined();
@@ -88,7 +88,7 @@ describe("DivergenceReview", () => {
   it("resolves by keeping a candidate, and the divergence disappears", async () => {
     const e = await concurrentPatientWrite("diagnosis", "LLA", "LMA");
     mount(e);
-    await userEvent.click(screen.getByText("Ana · Diagnóstico"));
+    await userEvent.click(screen.getByText("Diagnóstico"));
 
     const row = screen.getByText("LMA").closest("li");
     if (!row) throw new Error("expected the candidate row");
@@ -103,7 +103,7 @@ describe("DivergenceReview", () => {
   it("resolves by writing a value neither candidate held", async () => {
     const e = await concurrentPatientWrite("diagnosis", "LLA", "LMA");
     mount(e);
-    await userEvent.click(screen.getByText("Ana · Diagnóstico"));
+    await userEvent.click(screen.getByText("Diagnóstico"));
 
     const input = screen.getByLabelText("Novo valor para Diagnóstico");
     await userEvent.type(input, "Leucemia mieloide aguda");
@@ -118,7 +118,7 @@ describe("DivergenceReview", () => {
   it("falls back to the raw field key when PatientForm has no label for it", async () => {
     const e = await concurrentPatientWrite("sex", "feminino", "masculino");
     mount(e);
-    expect(screen.getByText("Ana · sex")).toBeDefined();
+    expect(screen.getByText("sex")).toBeDefined();
   });
 
   it("keeps a status divergence off the list entirely — the record already stands", async () => {
@@ -138,7 +138,7 @@ describe("DivergenceReview", () => {
       const a = await concurrentCorrection();
       mount(a);
 
-      await userEvent.click(screen.getByText("Ana · Correção de registro"));
+      await userEvent.click(screen.getByText("Correção de registro"));
 
       expect(screen.getByText("date: 2026-09-01")).toBeDefined();
       expect(screen.getByText("date: 2026-09-02")).toBeDefined();
@@ -151,7 +151,7 @@ describe("DivergenceReview", () => {
       const a = await concurrentCorrection();
       mount(a);
 
-      await userEvent.click(screen.getByText("Ana · Correção de registro"));
+      await userEvent.click(screen.getByText("Correção de registro"));
       const row = screen.getByText("date: 2026-09-03").closest("li");
       if (!row) throw new Error("expected the candidate row");
       await userEvent.click(within(row).getByRole("button", { name: "Manter esta correção" }));
@@ -185,9 +185,19 @@ describe("DivergenceReview", () => {
       const lucasSection = screen.getByRole("heading", { name: "Lucas" }).closest("section");
       if (!anaSection || !lucasSection) throw new Error("expected a section per patient");
 
-      expect(within(anaSection).getByText("Ana · Diagnóstico")).toBeDefined();
-      expect(within(lucasSection).getByText("Lucas · Diagnóstico")).toBeDefined();
-      expect(within(anaSection).queryByText("Lucas · Diagnóstico")).toBeNull();
+      // The row title no longer names the patient — the section heading does — so
+      // isolation is proven by expanding each row and checking its own candidates.
+      await userEvent.click(within(anaSection).getByText("Diagnóstico"));
+      expect(within(anaSection).getByText("LLA")).toBeDefined();
+      expect(within(anaSection).getByText("LMC")).toBeDefined();
+      expect(within(anaSection).queryByText("LMA")).toBeNull();
+      expect(within(anaSection).queryByText("LLC")).toBeNull();
+
+      await userEvent.click(within(lucasSection).getByText("Diagnóstico"));
+      expect(within(lucasSection).getByText("LMA")).toBeDefined();
+      expect(within(lucasSection).getByText("LLC")).toBeDefined();
+      expect(within(lucasSection).queryByText("LLA")).toBeNull();
+      expect(within(lucasSection).queryByText("LMC")).toBeNull();
     });
   });
 });

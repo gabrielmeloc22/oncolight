@@ -28,9 +28,9 @@ function rowKey(row: DivergenceReviewRow): string {
   return row.kind === "value" ? `${row.entity.id}:${row.field}` : `${row.entity.id}:${row.target}`;
 }
 
+// No patient prefix: the row already sits under that patient's own heading.
 function rowTitle(row: DivergenceReviewRow): string {
-  const subject = row.kind === "value" ? patientFieldLabel(row.field) : "Correção de registro";
-  return `${row.patientName} · ${subject}`;
+  return row.kind === "value" ? patientFieldLabel(row.field) : "Correção de registro";
 }
 
 type PatientGroup = {
