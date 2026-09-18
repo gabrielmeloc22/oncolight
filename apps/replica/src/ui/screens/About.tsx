@@ -12,7 +12,11 @@ export function About() {
 
       <section className="mb-3 rounded-card border border-border bg-surface p-4">
         <h2 className="mb-2 text-sm text-text-muted">Objetivo</h2>
-        <p className="text-sm text-text"></p>
+        <p className="text-sm text-text">
+          Ferramenta clínica para acompanhar a fotobiomodulação (laserterapia) no manejo da mucosite
+          oral em pacientes pediátricos oncológicos. Registre pacientes, sessões e evolução, e
+          acesse conteúdos de educação em saúde.
+        </p>
       </section>
 
       <section className="mb-3 rounded-card border border-border bg-surface p-4">

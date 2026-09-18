@@ -1,9 +1,9 @@
 import { BookOpen, Info, Paperclip, Users } from "lucide-react";
 import { Link, Outlet, useLocation } from "react-router";
 
-// owns is the set of paths a tab is responsible for, not the one it navigates to — the patient tab lands on Home, while the list lives one level in.
+// owns is the set of paths a tab is responsible for, not the one it navigates to — Início lands on Home, while the patient list lives one level in.
 const tabs = [
-  { to: "/", owns: ["/", "/patients"], label: "Paciente", Icon: Users },
+  { to: "/", owns: ["/", "/patients"], label: "Início", Icon: Users },
   { to: "/education", owns: ["/education"], label: "Educação", Icon: BookOpen },
   { to: "/attachments", owns: ["/attachments"], label: "Anexos", Icon: Paperclip },
   { to: "/about", owns: ["/about"], label: "Sobre", Icon: Info },

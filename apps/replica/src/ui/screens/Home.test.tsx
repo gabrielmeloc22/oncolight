@@ -99,6 +99,11 @@ describe("Home", () => {
     expect(screen.getByText(/Nenhuma sessão registrada ainda/i)).toBeDefined();
   });
 
+  it("does not duplicate the Sobre screen's own card", async () => {
+    show(await engine());
+    expect(screen.queryByText("Sobre o OncoLight")).toBeNull();
+  });
+
   describe("the way into /sync", () => {
     type ReadyState = Extract<SyncState, { status: "ready" }>;
 
@@ -197,6 +202,29 @@ describe("Home", () => {
       });
       expect(within(link).getByText("1")).toBeDefined();
       expect(within(link).getByText("4")).toBeDefined();
+    });
+
+    // A status divergence is already permanently resolved (see schema.ts) — never a human's to review.
+    it("does not badge a status divergence, since the record already stands", async () => {
+      show(
+        await engine(),
+        ready({
+          divergences: [
+            fakeDivergence("op-1"),
+            {
+              kind: "value",
+              entity: { kind: "patient", id: "p1" },
+              field: "status",
+              ops: ["op-2" as never],
+            },
+          ],
+        }),
+      );
+
+      const link = screen.getByRole("link", {
+        name: "Sincronização, 1 divergência aguardando revisão",
+      });
+      expect(within(link).getByText("1")).toBeDefined();
     });
 
     it("badges a not-registered device's backlog without adding a divergence badge to it", async () => {

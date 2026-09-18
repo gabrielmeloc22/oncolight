@@ -1,5 +1,5 @@
 import { patientList, recentSessions } from "@multi-class-crdt/schema-oncolight";
-import { RefreshCw, Sparkles } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { Link } from "react-router";
 import { useProjection } from "../../engine-context.js";
 import { isActionableDivergence, useSyncState } from "../../sync-context.js";
@@ -110,22 +110,6 @@ export function Home({ actorName }: { actorName: string }) {
       </header>
 
       <div className="space-y-5 p-4">
-        <section className="rounded-card border border-border bg-surface p-4">
-          <div className="flex gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-500">
-              <Sparkles className="h-5 w-5" aria-hidden />
-            </div>
-            <div>
-              <h2 className="text-sm font-medium text-text">Sobre o OncoLight</h2>
-              <p className="mt-1 text-sm text-text-muted">
-                Ferramenta clínica para acompanhar a fotobiomodulação (laserterapia) no manejo da
-                mucosite oral em pacientes pediátricos oncológicos. Registre pacientes, sessões e
-                evolução, e acesse conteúdos de educação em saúde.
-              </p>
-            </div>
-          </div>
-        </section>
-
         <section>
           <div className="mb-2 flex items-baseline justify-between">
             <h2 className="text-sm text-text-muted">Sessões recentes</h2>

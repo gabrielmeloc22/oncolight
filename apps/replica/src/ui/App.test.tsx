@@ -75,7 +75,7 @@ describe("App routing", () => {
       await loginAndWaitForApp();
       expect(await screen.findByRole("heading", { name: "Educação em saúde" })).toBeDefined();
 
-      await userEvent.click(screen.getByRole("link", { name: "Paciente" }));
+      await userEvent.click(screen.getByRole("link", { name: "Início" }));
 
       expect(await screen.findByText(/^Olá,/)).toBeDefined();
     });
@@ -84,7 +84,7 @@ describe("App routing", () => {
       window.history.pushState({}, "", "/patients");
       await loginAndWaitForApp();
 
-      const tab = await screen.findByRole("link", { name: "Paciente" });
+      const tab = await screen.findByRole("link", { name: "Início" });
       expect(tab.getAttribute("aria-current")).toBe("page");
       expect(screen.getByRole("link", { name: "Sobre" }).getAttribute("aria-current")).toBeNull();
     });
