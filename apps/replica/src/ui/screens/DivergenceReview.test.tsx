@@ -4,6 +4,7 @@ import {
   patientAudit,
   patientProfile,
   schemaOncoLight,
+  sessionDetail,
   updatePatient,
 } from "@multi-class-crdt/schema-oncolight";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -83,6 +84,63 @@ async function concurrentSessionCorrection(
   await b.record.commit([
     amend({ kind: "session", id: "s1" }, "p1", originalOp.id, { replaces: replacesB }),
   ]);
+  await a.replication.import(b.replication.export(a.replication.vv()));
+  return a;
+}
+
+// Three replicas, each correcting the same header without having seen either other
+// amendment — a genuine three-way concurrent conflict, not two independent pairs.
+async function concurrentSessionCorrectionTriple(
+  original: Record<string, string>,
+  replacesA: Record<string, string>,
+  replacesB: Record<string, string>,
+  replacesC: Record<string, string>,
+) {
+  const a = await engineAs("ana", "aparelho-1");
+  await a.record.commit([event({ kind: "session", id: "s1" }, "p1", original)]);
+  await a.record.commit(createPatient("p1", { name: "Ana" }));
+  const originalOp = a.replication.export({}).find((op) => op.entity.kind === "session");
+  if (!originalOp) throw new Error("expected the session event to be in the log");
+
+  const b = await engineAs("bruna", "aparelho-2");
+  await b.replication.import([originalOp]);
+  const c = await engineAs("carla", "aparelho-3");
+  await c.replication.import([originalOp]);
+
+  await a.record.commit([
+    amend({ kind: "session", id: "s1" }, "p1", originalOp.id, { replaces: replacesA }),
+  ]);
+  await b.record.commit([
+    amend({ kind: "session", id: "s1" }, "p1", originalOp.id, { replaces: replacesB }),
+  ]);
+  await c.record.commit([
+    amend({ kind: "session", id: "s1" }, "p1", originalOp.id, { replaces: replacesC }),
+  ]);
+
+  await a.replication.import(b.replication.export(a.replication.vv()));
+  await a.replication.import(c.replication.export(a.replication.vv()));
+  return a;
+}
+
+// One replica retracts the whole record while another only corrects a field — a real
+// disagreement about whether the record should exist, never combinable.
+async function concurrentRetractionAndCorrection(
+  original: Record<string, string>,
+  reason: string,
+  replaces: Record<string, string>,
+) {
+  const a = await engineAs("ana", "aparelho-1");
+  await a.record.commit([event({ kind: "session", id: "s1" }, "p1", original)]);
+  await a.record.commit(createPatient("p1", { name: "Ana" }));
+  const originalOp = a.replication.export({}).find((op) => op.entity.kind === "session");
+  if (!originalOp) throw new Error("expected the session event to be in the log");
+
+  const b = await engineAs("bruna", "aparelho-2");
+  await b.replication.import([originalOp]);
+  await a.record.commit([
+    amend({ kind: "session", id: "s1" }, "p1", originalOp.id, { retracts: { reason } }),
+  ]);
+  await b.record.commit([amend({ kind: "session", id: "s1" }, "p1", originalOp.id, { replaces })]);
   await a.replication.import(b.replication.export(a.replication.vv()));
   return a;
 }
@@ -291,6 +349,124 @@ describe("DivergenceReview", () => {
       expect(screen.getAllByText("Correção do registro de avaliação")).toHaveLength(2);
       expect(screen.queryByText(/instrument:/)).toBeNull();
       expect(screen.queryByText(/scores:/)).toBeNull();
+    });
+
+    it("never offers to combine a non-session correction, which has no per-field diff", async () => {
+      const a = await concurrentAssessmentCorrection();
+      mount(a);
+
+      await userEvent.click(screen.getByText("Correção de registro"));
+
+      expect(screen.queryByRole("button", { name: "Manter as duas" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Manter todas as correções" })).toBeNull();
+    });
+
+    describe("combining non-overlapping corrections", () => {
+      const header = {
+        date: "2026-09-17",
+        practitioner: "",
+        complaint: "dor no palato mole",
+        indication: "tratamento",
+        acceptability: "boa",
+        oralHygiene: "",
+        notes: "",
+      };
+
+      it("offers to keep both when two corrections change different fields, and combining keeps both", async () => {
+        const a = await concurrentSessionCorrection(
+          header,
+          { ...header, complaint: "queixa revisada" },
+          { ...header, notes: "observação revisada" },
+        );
+        mount(a);
+
+        await userEvent.click(screen.getByText("Correção de registro"));
+        await userEvent.click(screen.getByRole("button", { name: "Manter as duas" }));
+
+        await waitFor(() =>
+          expect(screen.getByText("Nenhuma divergência aguardando revisão.")).toBeDefined(),
+        );
+        expect(a.record.select(sessionDetail("s1")).get()?.header.payload).toEqual({
+          ...header,
+          complaint: "queixa revisada",
+          notes: "observação revisada",
+        });
+      });
+
+      it("does not offer to combine when two corrections change the same field", async () => {
+        const a = await concurrentSessionCorrection(
+          header,
+          { ...header, notes: "obs obs obs" },
+          { ...header, notes: "abc abc abc" },
+        );
+        mount(a);
+
+        await userEvent.click(screen.getByText("Correção de registro"));
+
+        expect(screen.queryByRole("button", { name: "Manter as duas" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Manter todas as correções" })).toBeNull();
+      });
+
+      it("offers to keep all three when three corrections change disjoint fields, with wording that fits three", async () => {
+        const a = await concurrentSessionCorrectionTriple(
+          header,
+          { ...header, complaint: "queixa revisada" },
+          { ...header, notes: "observação revisada" },
+          { ...header, oralHygiene: "boa" },
+        );
+        mount(a);
+
+        await userEvent.click(screen.getByText("Correção de registro"));
+        expect(screen.queryByRole("button", { name: "Manter as duas" })).toBeNull();
+        await userEvent.click(screen.getByRole("button", { name: "Manter todas as correções" }));
+
+        await waitFor(() =>
+          expect(screen.getByText("Nenhuma divergência aguardando revisão.")).toBeDefined(),
+        );
+        expect(a.record.select(sessionDetail("s1")).get()?.header.payload).toEqual({
+          ...header,
+          complaint: "queixa revisada",
+          notes: "observação revisada",
+          oralHygiene: "boa",
+        });
+      });
+
+      it("never offers to combine when a competing correction retracts the record instead of replacing a field", async () => {
+        const a = await concurrentRetractionAndCorrection(header, "Sessão duplicada.", {
+          ...header,
+          complaint: "queixa revisada",
+        });
+        mount(a);
+
+        await userEvent.click(screen.getByText("Correção de registro"));
+
+        expect(screen.queryByRole("button", { name: "Manter as duas" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Manter todas as correções" })).toBeNull();
+      });
+
+      it("keeps every competing correction reachable in the audit trail after combining — nothing deleted", async () => {
+        const a = await concurrentSessionCorrection(
+          header,
+          { ...header, complaint: "queixa revisada" },
+          { ...header, notes: "observação revisada" },
+        );
+        mount(a);
+
+        await userEvent.click(screen.getByText("Correção de registro"));
+        await userEvent.click(screen.getByRole("button", { name: "Manter as duas" }));
+
+        await waitFor(() =>
+          expect(screen.getByText("Nenhuma divergência aguardando revisão.")).toBeDefined(),
+        );
+
+        // The two losing corrections plus the combined write — none deleted, none retracted.
+        const trail = a.record.select(patientAudit("p1")).get();
+        const corrections = trail.filter(
+          (entry) => entry.type === "amendment" && entry.kind === "session",
+        );
+        expect(corrections).toHaveLength(3);
+        expect(corrections.every((entry) => !entry.retracted)).toBe(true);
+      });
     });
   });
 

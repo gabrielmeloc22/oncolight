@@ -1,4 +1,4 @@
-import { amend, type ReplicaId } from "@multi-class-crdt/engine";
+import { type AmendmentBody, amend, type ReplicaId } from "@multi-class-crdt/engine";
 import {
   type CorrectionCandidate,
   type CorrectionDivergence,
@@ -123,19 +123,54 @@ function CandidateInfo({ candidate }: { readonly candidate: DivergenceCandidate 
   );
 }
 
+// A retraction has no per-field diff, so it can never take part in a combine.
 // Session fields are all plain strings, so `!==` is a safe change test.
+function sessionChangedFields(
+  payload: AmendmentBody,
+  original: Readonly<Record<string, unknown>>,
+): Set<string> | undefined {
+  if (!("replaces" in payload)) return undefined;
+  const changed = new Set<string>();
+  for (const { field } of SESSION_HEADER_FIELDS) {
+    if (field in payload.replaces && payload.replaces[field] !== original[field]) {
+      changed.add(field);
+    }
+  }
+  return changed;
+}
+
 function differingSessionFields(row: CorrectionDivergence): readonly FieldDef[] {
   const original = row.original.value as Readonly<Record<string, unknown>>;
   const changed = new Set<string>();
   for (const c of row.candidates) {
-    if (!("replaces" in c.payload)) continue;
-    for (const { field } of SESSION_HEADER_FIELDS) {
-      if (field in c.payload.replaces && c.payload.replaces[field] !== original[field]) {
-        changed.add(field);
-      }
-    }
+    for (const field of sessionChangedFields(c.payload, original) ?? []) changed.add(field);
   }
   return SESSION_HEADER_FIELDS.filter((f) => changed.has(f.field));
+}
+
+// Well-defined only when every candidate replaces (never a retraction) and no two
+// claim the same field — a shared field is a real disagreement, not two edits to merge.
+function combinedPayload(row: CorrectionDivergence): Readonly<Record<string, unknown>> | undefined {
+  const original = row.original.value as Readonly<Record<string, unknown>>;
+  const combined: Record<string, unknown> = { ...original };
+  const claimed = new Set<string>();
+  for (const c of row.candidates) {
+    const changed = sessionChangedFields(c.payload, original);
+    if (!changed) return undefined;
+    for (const field of changed) {
+      if (claimed.has(field)) return undefined;
+      claimed.add(field);
+    }
+    const replaces = (c.payload as { replaces: Record<string, unknown> }).replaces;
+    for (const field of changed) combined[field] = replaces[field];
+  }
+  return combined;
+}
+
+// "As duas" only reads correctly at exactly two; any other count needs a plural
+// that doesn't commit to a number.
+function combineLabel(candidateCount: number): string {
+  return candidateCount === 2 ? "Manter as duas" : "Manter todas as correções";
 }
 
 function displaySessionValue(field: string, raw: unknown): string {
@@ -157,12 +192,15 @@ function FieldRow({ label, value }: { readonly label: string; readonly value: st
 function SessionCorrectionBody({
   row,
   resolve,
+  combine,
 }: {
   readonly row: CorrectionDivergence;
   readonly resolve: (candidate: CorrectionCandidate) => Promise<void>;
+  readonly combine: (payload: Readonly<Record<string, unknown>>) => Promise<void>;
 }) {
   const original = row.original.value as Readonly<Record<string, unknown>>;
   const fields = differingSessionFields(row);
+  const combined = combinedPayload(row);
 
   return (
     <div className="mt-3 space-y-2">
@@ -198,6 +236,15 @@ function SessionCorrectionBody({
           </li>
         ))}
       </ul>
+      {combined && (
+        <button
+          type="button"
+          onClick={() => void combine(combined)}
+          className="text-xs text-brand-600"
+        >
+          {combineLabel(row.candidates.length)}
+        </button>
+      )}
     </div>
   );
 }
@@ -240,8 +287,13 @@ function CorrectionBody({ row }: { readonly row: CorrectionDivergence }) {
     await record.commit([amend(row.entity, row.patientId, row.target, candidate.payload)]);
   }
 
+  // Written now, with causal knowledge of every competitor, so it dominates them all.
+  async function combine(payload: Readonly<Record<string, unknown>>) {
+    await record.commit([amend(row.entity, row.patientId, row.target, { replaces: payload })]);
+  }
+
   return row.entity.kind === "session" ? (
-    <SessionCorrectionBody row={row} resolve={resolve} />
+    <SessionCorrectionBody row={row} resolve={resolve} combine={combine} />
   ) : (
     <GenericCorrectionBody row={row} resolve={resolve} />
   );
