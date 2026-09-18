@@ -62,6 +62,58 @@ async function concurrentCorrection() {
   return a;
 }
 
+// Mirrors the real flow (amendSession resubmits the whole header): each candidate
+// replaces every field, so the union of what differs may be just one of them.
+async function concurrentSessionCorrection(
+  original: Record<string, string>,
+  replacesA: Record<string, string>,
+  replacesB: Record<string, string>,
+) {
+  const a = await engineAs("ana", "aparelho-1");
+  await a.record.commit([event({ kind: "session", id: "s1" }, "p1", original)]);
+  await a.record.commit(createPatient("p1", { name: "Ana" }));
+  const originalOp = a.replication.export({}).find((op) => op.entity.kind === "session");
+  if (!originalOp) throw new Error("expected the session event to be in the log");
+
+  const b = await engineAs("bruna", "aparelho-2");
+  await b.replication.import([originalOp]);
+  await a.record.commit([
+    amend({ kind: "session", id: "s1" }, "p1", originalOp.id, { replaces: replacesA }),
+  ]);
+  await b.record.commit([
+    amend({ kind: "session", id: "s1" }, "p1", originalOp.id, { replaces: replacesB }),
+  ]);
+  await a.replication.import(b.replication.export(a.replication.vv()));
+  return a;
+}
+
+// Two engines that concurrently correct the same instrument operation — a shape the
+// review has no field labels for, unlike the session header.
+async function concurrentAssessmentCorrection() {
+  const a = await engineAs("ana", "aparelho-1");
+  await a.record.commit([
+    event({ kind: "assessment", id: "as1" }, "p1", { instrument: "oag", scores: {}, notes: "" }),
+  ]);
+  await a.record.commit(createPatient("p1", { name: "Ana" }));
+  const originalOp = a.replication.export({}).find((op) => op.entity.kind === "assessment");
+  if (!originalOp) throw new Error("expected the assessment event to be in the log");
+
+  const b = await engineAs("bruna", "aparelho-2");
+  await b.replication.import([originalOp]);
+  await a.record.commit([
+    amend({ kind: "assessment", id: "as1" }, "p1", originalOp.id, {
+      replaces: { instrument: "oag", scores: { higiene: 2 }, notes: "" },
+    }),
+  ]);
+  await b.record.commit([
+    amend({ kind: "assessment", id: "as1" }, "p1", originalOp.id, {
+      replaces: { instrument: "oag", scores: { higiene: 3 }, notes: "" },
+    }),
+  ]);
+  await a.replication.import(b.replication.export(a.replication.vv()));
+  return a;
+}
+
 describe("DivergenceReview", () => {
   // Mirrors production: thisReplicaId() is what createEngine's own replica is built from.
   beforeEach(() => localStorage.setItem("oncolight.replica.id", "aparelho-1"));
@@ -140,9 +192,9 @@ describe("DivergenceReview", () => {
 
       await userEvent.click(screen.getByText("Correção de registro"));
 
-      expect(screen.getByText("date: 2026-09-01")).toBeDefined();
-      expect(screen.getByText("date: 2026-09-02")).toBeDefined();
-      expect(screen.getByText("date: 2026-09-03")).toBeDefined();
+      expect(screen.getByText("Data: 2026-09-01")).toBeDefined();
+      expect(screen.getByText("Data: 2026-09-02")).toBeDefined();
+      expect(screen.getByText("Data: 2026-09-03")).toBeDefined();
       expect(screen.getAllByRole("button", { name: "Manter esta correção" })).toHaveLength(2);
       expect(screen.queryByRole("button", { name: "Escrever outro valor" })).toBeNull();
     });
@@ -152,7 +204,7 @@ describe("DivergenceReview", () => {
       mount(a);
 
       await userEvent.click(screen.getByText("Correção de registro"));
-      const row = screen.getByText("date: 2026-09-03").closest("li");
+      const row = screen.getByText("Data: 2026-09-03").closest("li");
       if (!row) throw new Error("expected the candidate row");
       await userEvent.click(within(row).getByRole("button", { name: "Manter esta correção" }));
 
@@ -167,6 +219,78 @@ describe("DivergenceReview", () => {
       );
       expect(corrections).toHaveLength(3);
       expect(corrections.every((entry) => !entry.retracted)).toBe(true);
+    });
+
+    // The bug: this used to dump every field of every payload, English keys included,
+    // even the ones nobody touched.
+    it("shows only the field that actually differs, hiding every field identical across original and both corrections", async () => {
+      const header = {
+        date: "2026-09-17",
+        practitioner: "",
+        complaint: "dor no palato mole",
+        indication: "tratamento",
+        acceptability: "boa",
+        oralHygiene: "",
+        notes: "",
+      };
+      const a = await concurrentSessionCorrection(
+        header,
+        { ...header, notes: "obs obs obs" },
+        { ...header, notes: "abc abc abc" },
+      );
+      mount(a);
+
+      await userEvent.click(screen.getByText("Correção de registro"));
+
+      // The one field that differs, labelled in Portuguese, empty read as empty.
+      expect(screen.getByText("Observações: —")).toBeDefined();
+      expect(screen.getByText("Observações: obs obs obs")).toBeDefined();
+      expect(screen.getByText("Observações: abc abc abc")).toBeDefined();
+
+      // Every other field is identical across original and both candidates — noise, hidden.
+      expect(screen.queryByText(/^Data:/)).toBeNull();
+      expect(screen.queryByText(/^Extensionista:/)).toBeNull();
+      expect(screen.queryByText(/^Queixa principal:/)).toBeNull();
+      expect(screen.queryByText(/^Indicação da laserterapia:/)).toBeNull();
+      expect(screen.queryByText(/^Aceitabilidade:/)).toBeNull();
+      expect(screen.queryByText(/^Higiene oral:/)).toBeNull();
+    });
+
+    it("renders a coded value as its Portuguese label, never its stored key", async () => {
+      const header = {
+        date: "2026-09-17",
+        practitioner: "",
+        complaint: "dor no palato mole",
+        indication: "tratamento",
+        acceptability: "regular",
+        oralHygiene: "",
+        notes: "",
+      };
+      const a = await concurrentSessionCorrection(
+        header,
+        { ...header, acceptability: "boa" },
+        { ...header, acceptability: "otima" },
+      );
+      mount(a);
+
+      await userEvent.click(screen.getByText("Correção de registro"));
+
+      expect(screen.getByText("Aceitabilidade: Regular")).toBeDefined();
+      expect(screen.getByText("Aceitabilidade: Boa")).toBeDefined();
+      expect(screen.getByText("Aceitabilidade: Ótima")).toBeDefined();
+      expect(screen.queryByText("Aceitabilidade: otima")).toBeNull();
+      expect(screen.queryByText("Aceitabilidade: boa")).toBeNull();
+    });
+
+    it("falls back to a neutral pt-BR description for a non-session correction, never a raw key dump", async () => {
+      const a = await concurrentAssessmentCorrection();
+      mount(a);
+
+      await userEvent.click(screen.getByText("Correção de registro"));
+
+      expect(screen.getAllByText("Correção do registro de avaliação")).toHaveLength(2);
+      expect(screen.queryByText(/instrument:/)).toBeNull();
+      expect(screen.queryByText(/scores:/)).toBeNull();
     });
   });
 

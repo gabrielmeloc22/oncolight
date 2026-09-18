@@ -6,6 +6,7 @@ import {
   attributesOf,
   correctionConflicts,
   type EntityRef,
+  type EventOp,
   entitiesOf,
   eventsOf,
   fieldClassOf,
@@ -429,34 +430,6 @@ function auditSummary(op: Op): string {
   }
 }
 
-// Same per-kind treatment as auditSummary, but renders what was recorded instead of naming the change.
-function auditDetail(op: Op): string {
-  switch (op.type) {
-    case "event":
-      return fieldsOf(op.payload);
-    case "attribute":
-      return fieldsOf({ [op.field]: op.value });
-    case "amendment":
-      return "retracts" in op.payload
-        ? `Retirado: ${op.payload.retracts.reason}`
-        : fieldsOf(op.payload.replaces);
-    case "fusion":
-      return auditSummary(op);
-  }
-}
-
-// `session` links a payload to its session, not a value someone changed.
-function fieldsOf(payload: Readonly<Record<string, unknown>>): string {
-  return Object.entries(payload)
-    .filter(([key]) => key !== "session")
-    .map(([key, value]) => {
-      const rendered =
-        typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
-      return `${key}: ${rendered}`;
-    })
-    .join(", ");
-}
-
 const patientAuditCache = new Map<string, Projection<AuditEntry[]>>();
 
 /**
@@ -500,7 +473,10 @@ export function patientAudit(patientId: string): Projection<AuditEntry[]> {
 
 export type DivergenceCandidate = {
   readonly opId: OpId;
-  /** The field's value for a "value" row; a short pt-BR summary for a "correction" row. */
+  /**
+   * The field's value for a "value" row. For a "correction" row: the raw pre-correction
+   * payload on `original`, or a pt-BR summary on a candidate — real diffing reads `payload`.
+   */
   readonly value: unknown;
   readonly actor: ActorId;
   readonly replica: ReplicaId;
@@ -599,9 +575,11 @@ export const divergenceReview: Projection<DivergenceReviewRow[]> = {
         const patientName = text(
           attributesOf(bucket, { kind: "patient", id: patientId }, schema).name,
         );
+        // correctionConflicts only ever targets an event op (see amendSession).
+        const targetPayload = (targetOp as EventOp).payload;
         const original: DivergenceCandidate = {
           opId: targetOp.id,
-          value: auditDetail(targetOp),
+          value: targetPayload,
           actor: targetOp.actor,
           replica: targetOp.replica,
           at: targetOp.at,
@@ -612,7 +590,7 @@ export const divergenceReview: Projection<DivergenceReviewRow[]> = {
           .map(
             (op): CorrectionCandidate => ({
               opId: op.id,
-              value: auditDetail(op),
+              value: auditSummary(op),
               actor: op.actor,
               replica: op.replica,
               at: op.at,

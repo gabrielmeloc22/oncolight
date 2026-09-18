@@ -779,17 +779,15 @@ describe("divergenceReview", () => {
     expect(row.patientName).toBe("Ana");
     expect(row.candidates).toHaveLength(2);
     expect(row.candidates.every((c) => !c.displayed)).toBe(true);
-    expect(row.candidates.every((c) => typeof c.value === "string" && c.value.length > 0)).toBe(
-      true,
-    );
+    expect(row.candidates.every((c) => c.value === "Correção do registro de sessão")).toBe(true);
 
-    // The original value and both competing values must be individually visible, not
-    // collapsed into the same boilerplate label — that opacity is the bug being fixed.
-    expect(row.original.value).toBe("date: 2026-09-01");
-    expect(row.candidates.map((c) => c.value).sort()).toEqual([
-      "date: 2026-09-02",
-      "date: 2026-09-03",
-    ]);
+    // The raw pre-correction payload and each candidate's raw replacement must be
+    // individually available, not collapsed into the same boilerplate label — that
+    // opacity is the bug being fixed. The UI diffs `payload`, not `value`.
+    expect(row.original.value).toEqual({ date: "2026-09-01" });
+    expect(
+      row.candidates.map((c) => (c.payload as { replaces: { date: string } }).replaces.date).sort(),
+    ).toEqual(["2026-09-02", "2026-09-03"]);
     expect(row.candidates.every((c) => "replaces" in c.payload)).toBe(true);
   });
 

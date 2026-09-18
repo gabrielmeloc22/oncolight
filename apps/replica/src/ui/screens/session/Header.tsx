@@ -1,11 +1,5 @@
 import type { SessionPayload } from "@multi-class-crdt/schema-oncolight";
-
-const ACCEPTABILITY_LABELS: Record<SessionPayload["acceptability"], string> = {
-  otima: "Ótima",
-  boa: "Boa",
-  regular: "Regular",
-  dificil: "Difícil",
-};
+import { ACCEPTABILITY_LABELS, INDICATION_LABELS, sessionFieldLabel } from "./session-fields.js";
 
 const ACCEPTABILITY_OPTIONS = Object.keys(
   ACCEPTABILITY_LABELS,
@@ -28,7 +22,7 @@ export function Header({
   return (
     <div className="space-y-3">
       <label className="block text-sm text-text-muted">
-        Data
+        {sessionFieldLabel("date")}
         <input
           type="date"
           value={value.date}
@@ -38,7 +32,7 @@ export function Header({
       </label>
 
       <label className="block text-sm text-text-muted">
-        Extensionista
+        {sessionFieldLabel("practitioner")}
         <input
           type="text"
           value={value.practitioner}
@@ -48,7 +42,7 @@ export function Header({
       </label>
 
       <label className="block text-sm text-text-muted">
-        Queixa principal
+        {sessionFieldLabel("complaint")}
         <input
           type="text"
           value={value.complaint}
@@ -58,7 +52,7 @@ export function Header({
       </label>
 
       <fieldset>
-        <legend className="text-sm text-text-muted">Indicação da laserterapia</legend>
+        <legend className="text-sm text-text-muted">{sessionFieldLabel("indication")}</legend>
         <div className="mt-2 flex gap-4">
           <label className="flex items-center gap-2 text-sm text-text">
             <input
@@ -68,7 +62,7 @@ export function Header({
               checked={value.indication === "tratamento"}
               onChange={() => set("indication", "tratamento")}
             />
-            Tratamento
+            {INDICATION_LABELS.tratamento}
           </label>
           <label className="flex items-center gap-2 text-sm text-text">
             <input
@@ -78,13 +72,13 @@ export function Header({
               checked={value.indication === "profilaxia"}
               onChange={() => set("indication", "profilaxia")}
             />
-            Profilaxia
+            {INDICATION_LABELS.profilaxia}
           </label>
         </div>
       </fieldset>
 
       <label className="block text-sm text-text-muted">
-        Aceitabilidade
+        {sessionFieldLabel("acceptability")}
         <select
           value={value.acceptability}
           onChange={(e) => set("acceptability", e.target.value as SessionPayload["acceptability"])}
@@ -99,7 +93,7 @@ export function Header({
       </label>
 
       <label className="block text-sm text-text-muted">
-        Higiene oral
+        {sessionFieldLabel("oralHygiene")}
         <input
           type="text"
           value={value.oralHygiene}
@@ -109,7 +103,7 @@ export function Header({
       </label>
 
       <label className="block text-sm text-text-muted">
-        Observações
+        {sessionFieldLabel("notes")}
         <textarea
           value={value.notes}
           onChange={(e) => set("notes", e.target.value)}

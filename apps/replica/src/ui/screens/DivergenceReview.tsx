@@ -13,6 +13,15 @@ import { useProjection, useRecord } from "../../engine-context.js";
 import { thisReplicaId } from "../../identity.js";
 import { BackLink } from "../BackLink.js";
 import { patientFieldLabel } from "../patient-fields.js";
+import {
+  ACCEPTABILITY_LABELS,
+  type FieldDef,
+  INDICATION_LABELS,
+  SESSION_HEADER_FIELDS,
+} from "./session/session-fields.js";
+
+// Chosen once, used everywhere a field has nothing recorded — never a bare trailing colon.
+const EMPTY_VALUE = "—";
 
 // Keeping one candidate now causally dominates the other, so the divergence clears
 // on every replica the same way a value divergence does.
@@ -114,25 +123,71 @@ function CandidateInfo({ candidate }: { readonly candidate: DivergenceCandidate 
   );
 }
 
-function CorrectionBody({ row }: { readonly row: CorrectionDivergence }) {
-  const record = useRecord();
-
-  async function resolve(candidate: CorrectionCandidate) {
-    await record.commit([amend(row.entity, row.patientId, row.target, candidate.payload)]);
+// Session fields are all plain strings, so `!==` is a safe change test.
+function differingSessionFields(row: CorrectionDivergence): readonly FieldDef[] {
+  const original = row.original.value as Readonly<Record<string, unknown>>;
+  const changed = new Set<string>();
+  for (const c of row.candidates) {
+    if (!("replaces" in c.payload)) continue;
+    for (const { field } of SESSION_HEADER_FIELDS) {
+      if (field in c.payload.replaces && c.payload.replaces[field] !== original[field]) {
+        changed.add(field);
+      }
+    }
   }
+  return SESSION_HEADER_FIELDS.filter((f) => changed.has(f.field));
+}
+
+function displaySessionValue(field: string, raw: unknown): string {
+  if (raw === "" || raw === null || raw === undefined) return EMPTY_VALUE;
+  if (field === "acceptability") {
+    return ACCEPTABILITY_LABELS[raw as keyof typeof ACCEPTABILITY_LABELS] ?? String(raw);
+  }
+  if (field === "indication") {
+    return INDICATION_LABELS[raw as keyof typeof INDICATION_LABELS] ?? String(raw);
+  }
+  return String(raw);
+}
+
+// One text node, not two — so the label and value are never split apart by markup.
+function FieldRow({ label, value }: { readonly label: string; readonly value: string }) {
+  return <p className="text-sm text-text">{`${label}: ${value}`}</p>;
+}
+
+function SessionCorrectionBody({
+  row,
+  resolve,
+}: {
+  readonly row: CorrectionDivergence;
+  readonly resolve: (candidate: CorrectionCandidate) => Promise<void>;
+}) {
+  const original = row.original.value as Readonly<Record<string, unknown>>;
+  const fields = differingSessionFields(row);
 
   return (
     <div className="mt-3 space-y-2">
       <p className="text-sm text-text-muted">{CORRECTION_EXPLANATION}</p>
       <div className="rounded-xl border border-border p-2">
         <p className="text-xs text-text-muted">Registro original</p>
-        <p className="text-sm text-text">{String(row.original.value)}</p>
+        {fields.map(({ field, label }) => (
+          <FieldRow key={field} label={label} value={displaySessionValue(field, original[field])} />
+        ))}
       </div>
       <ul className="space-y-2">
         {row.candidates.map((c) => (
           <li key={c.opId} className="rounded-xl border border-border p-2">
-            <p className="text-sm text-text">{String(c.value)}</p>
             <CandidateInfo candidate={c} />
+            {"retracts" in c.payload ? (
+              <p className="text-sm text-text">{c.payload.retracts.reason}</p>
+            ) : (
+              fields.map(({ field, label }) => {
+                const replaces = (c.payload as { replaces: Record<string, unknown> }).replaces;
+                const raw = field in replaces ? replaces[field] : original[field];
+                return (
+                  <FieldRow key={field} label={label} value={displaySessionValue(field, raw)} />
+                );
+              })
+            )}
             <button
               type="button"
               onClick={() => void resolve(c)}
@@ -144,6 +199,51 @@ function CorrectionBody({ row }: { readonly row: CorrectionDivergence }) {
         ))}
       </ul>
     </div>
+  );
+}
+
+// No known field-label set for this shape (an instrument's payload, not the session
+// header) — `value` is already a neutral pt-BR summary, never a raw key dump.
+function GenericCorrectionBody({
+  row,
+  resolve,
+}: {
+  readonly row: CorrectionDivergence;
+  readonly resolve: (candidate: CorrectionCandidate) => Promise<void>;
+}) {
+  return (
+    <div className="mt-3 space-y-2">
+      <p className="text-sm text-text-muted">{CORRECTION_EXPLANATION}</p>
+      <ul className="space-y-2">
+        {row.candidates.map((c) => (
+          <li key={c.opId} className="rounded-xl border border-border p-2">
+            <CandidateInfo candidate={c} />
+            <p className="text-sm text-text">{String(c.value)}</p>
+            <button
+              type="button"
+              onClick={() => void resolve(c)}
+              className="mt-1 text-xs text-brand-600"
+            >
+              Manter esta correção
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function CorrectionBody({ row }: { readonly row: CorrectionDivergence }) {
+  const record = useRecord();
+
+  async function resolve(candidate: CorrectionCandidate) {
+    await record.commit([amend(row.entity, row.patientId, row.target, candidate.payload)]);
+  }
+
+  return row.entity.kind === "session" ? (
+    <SessionCorrectionBody row={row} resolve={resolve} />
+  ) : (
+    <GenericCorrectionBody row={row} resolve={resolve} />
   );
 }
 
