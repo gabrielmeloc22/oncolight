@@ -634,7 +634,8 @@ describe("createExchange", () => {
   it("counts a row open refuses, without ever importing it", async () => {
     const engine = fakeReplication([]);
     const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
-    const rows = [{ mark: 1, payload: "anything" }];
+    // Valid JSON on its own terms: only `open` saying no can make this row unreadable.
+    const rows = [{ mark: 1, payload: JSON.stringify(fakeOp("x1", "b", 1)) }];
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(okResponse(rows))

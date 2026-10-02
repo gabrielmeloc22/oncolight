@@ -26,12 +26,15 @@ function mediadorBaseUrl(): string {
   return import.meta.env.VITE_MEDIADOR_URL ?? window.location.origin;
 }
 
-// Placeholder until the composition root closes seal/open over real key material: same bytes as before, just through the new seam.
-async function plainSeal(op: Op): Promise<string> {
+// Unencrypted stopgap until the composition root closes seal/open over real key material.
+// Name is deliberately alarming: if this ships, clinical data crosses the wire readable.
+async function temporaryPlaintextSeal(op: Op): Promise<string> {
   return JSON.stringify(op);
 }
 
-async function plainOpen(payload: string): Promise<Op | { readonly unreadable: true }> {
+async function temporaryPlaintextOpen(
+  payload: string,
+): Promise<Op | { readonly unreadable: true }> {
   try {
     return JSON.parse(payload) as Op;
   } catch {
@@ -106,8 +109,8 @@ export function SyncProvider({
       cursors,
       token,
       baseUrl: mediadorBaseUrl(),
-      seal: plainSeal,
-      open: plainOpen,
+      seal: temporaryPlaintextSeal,
+      open: temporaryPlaintextOpen,
     };
     return { exchange: createExchange(deps), cursors };
   }, [replication, token]);

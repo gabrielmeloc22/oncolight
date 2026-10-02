@@ -55,11 +55,13 @@ async function registerReplica(db: Db, replicaId: string): Promise<string> {
 }
 
 // The real seal/open live in the replica; this test only needs the wire to carry the same bytes.
-async function plainSeal(op: Op): Promise<string> {
+async function temporaryPlaintextSeal(op: Op): Promise<string> {
   return JSON.stringify(op);
 }
 
-async function plainOpen(payload: string): Promise<Op | { readonly unreadable: true }> {
+async function temporaryPlaintextOpen(
+  payload: string,
+): Promise<Op | { readonly unreadable: true }> {
   try {
     return JSON.parse(payload) as Op;
   } catch {
@@ -97,8 +99,8 @@ function exchangeFor(engine: Engine, token: string, fetchImpl: typeof globalThis
     cursors: memoryCursors(),
     token,
     baseUrl: BASE,
-    seal: plainSeal,
-    open: plainOpen,
+    seal: temporaryPlaintextSeal,
+    open: temporaryPlaintextOpen,
     fetch: fetchImpl,
   });
 }
@@ -614,8 +616,8 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
         cursors: memoryCursors(),
         token,
         baseUrl,
-        seal: plainSeal,
-        open: plainOpen,
+        seal: temporaryPlaintextSeal,
+        open: temporaryPlaintextOpen,
       });
       const published = await exSource.publish();
       expect(published.published).toBe(BATCH);
