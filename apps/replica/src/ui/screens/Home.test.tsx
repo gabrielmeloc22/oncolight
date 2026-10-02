@@ -227,6 +227,29 @@ describe("Home", () => {
       expect(within(link).getByText("1")).toBeDefined();
     });
 
+    // The actor registry is infrastructure, not a patient's record — nothing here for a human to review.
+    it("does not badge a divergence on the actor entity", async () => {
+      show(
+        await engine(),
+        ready({
+          divergences: [
+            fakeDivergence("op-1"),
+            {
+              kind: "value",
+              entity: { kind: "actor", id: "actor-1" },
+              field: "name",
+              ops: ["op-2" as never],
+            },
+          ],
+        }),
+      );
+
+      const link = screen.getByRole("link", {
+        name: "Sincronização, 1 divergência aguardando revisão",
+      });
+      expect(within(link).getByText("1")).toBeDefined();
+    });
+
     it("badges a not-registered device's backlog without adding a divergence badge to it", async () => {
       show(await engine(), { status: "not-registered", pendingToPublish: 7 });
 

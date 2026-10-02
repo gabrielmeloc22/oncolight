@@ -220,6 +220,29 @@ describe("SyncStatus", () => {
       expect(screen.getByText("1 divergência aguardando revisão humana.")).toBeDefined();
     });
 
+    // The actor registry is infrastructure, not a patient's record — nothing here for a human to review.
+    it("does not count a divergence on the actor entity", () => {
+      mount(
+        ready({
+          divergences: [
+            {
+              kind: "value",
+              entity: { kind: "patient", id: "p1" },
+              field: "name",
+              ops: ["op-1" as never],
+            },
+            {
+              kind: "value",
+              entity: { kind: "actor", id: "actor-1" },
+              field: "name",
+              ops: ["op-2" as never],
+            },
+          ],
+        }),
+      );
+      expect(screen.getByText("1 divergência aguardando revisão humana.")).toBeDefined();
+    });
+
     it("the three section headings", () => {
       mount(ready());
       expect(screen.getByRole("heading", { name: "Aguardando envio" })).toBeDefined();

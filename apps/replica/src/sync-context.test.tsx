@@ -1,11 +1,16 @@
 import { createEngine, memoryStore } from "@multi-class-crdt/engine";
-import { createPatient, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
+import { createPatient, registerActor, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Vault } from "./auth/vault.js";
 import { EngineTestProvider } from "./engine-context.js";
 import { deleteCursorDatabase, dexieCursorStore } from "./storage/cursors.js";
-import { SyncProvider, type SyncState, useSyncState } from "./sync-context.js";
+import {
+  isActionableDivergence,
+  SyncProvider,
+  type SyncState,
+  useSyncState,
+} from "./sync-context.js";
 
 vi.mock("./storage/cursors.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./storage/cursors.js")>();
@@ -375,6 +380,33 @@ describe("sync-context", () => {
     });
 
     expect(result.current.divergences).toHaveLength(1);
+  });
+
+  it("flags a real divergence when two devices register the same actor before syncing, for isActionableDivergence to filter", async () => {
+    const a = await engine();
+    stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(a, readyState(VAULT)),
+    });
+
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+
+    const b = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "bruna" as never,
+      replica: "aparelho-2" as never,
+    });
+    await b.record.commit(registerActor("actor-1", "Ana"));
+    await a.record.commit(registerActor("actor-1", "Ana"));
+
+    await act(async () => {
+      await a.replication.import(b.replication.export({}));
+    });
+
+    expect(result.current.divergences).toHaveLength(1);
+    expect(result.current.divergences.some(isActionableDivergence)).toBe(false);
   });
 
   it("does not re-scan divergences on a render the log had no part in", async () => {

@@ -59,8 +59,14 @@ export type SyncState =
       readonly syncNow: () => Promise<void>;
     };
 
+// Infrastructure, not a patient's record — mirrors the kind check divergenceReview
+// applies via `entitiesOf(..., "patient")`. replication.divergences() itself doesn't
+// filter by kind, so this is the only place that keeps one off a clinician's screen.
+const NON_CLINICAL_KINDS = new Set(["actor", "patientKey"]);
+
 // A status divergence is already permanently resolved (see schema.ts) — never something to hand a human.
 export function isActionableDivergence(d: Divergence): boolean {
+  if (NON_CLINICAL_KINDS.has(d.entity.kind)) return false;
   return !(d.kind === "value" && d.field === "status");
 }
 

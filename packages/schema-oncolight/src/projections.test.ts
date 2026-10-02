@@ -629,10 +629,12 @@ describe("actorNames", () => {
     expect(e.project(actorNames()).get("actor-1")).toBe("Ana");
   });
 
+  // "ana" is this fixture's real committer, present in the log as an op's author —
+  // unlike an id that appears nowhere, so a fold keying on authorship would leak it.
   it("falls back to the id when the actor was never registered", async () => {
-    const e = await engineWith(createPatient("p1", {}));
+    const e = await engineWith(registerActor("actor-1", "Ana"));
 
-    expect(e.project(actorNames()).get("actor-9")).toBeUndefined();
+    expect(e.project(actorNames()).get("ana")).toBeUndefined();
   });
 
   it("does not leak into a patient's audit trail — an actor op carries no patient scope", async () => {
