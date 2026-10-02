@@ -91,7 +91,7 @@ describe("dev/seed route", () => {
     saveVault(
       await sealVault(
         PASSWORD,
-        { actorId: "actor-1", actorName: "Ana", workspaceKey: "chave-fake", epoch: 0 },
+        { actorId: "actor-1", actorName: "Ana", workspaceKey: btoa("w".repeat(32)), epoch: 0 },
         FAST_ITERATIONS,
       ),
     );

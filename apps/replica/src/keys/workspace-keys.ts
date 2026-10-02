@@ -68,9 +68,11 @@ function sealedWithFor(op: Op): "workspace" | "content" {
 
 /**
  * `seal`/`open` for `ExchangeDeps`, closed over one content-key cache per sync
- * session. A key-distribution row opens before its own import, so its key is
- * harvested straight off the opened op — the only way a patient and the first
- * clinical write about them can share a pull page.
+ * session. The log is the source of truth and always wins when it has an
+ * answer for a scope — `harvested` only fills the gap for a key-distribution
+ * row that opened before its own import, the one case the log can't yet
+ * answer: the only way a patient and the first clinical write about them can
+ * share a pull page.
  */
 export function cryptoDeps(
   replication: Engine["replication"],
@@ -82,27 +84,38 @@ export function cryptoDeps(
 } {
   const workspace = importWorkspaceKey(workspaceKeyBase64);
   const harvested = new Map<string, CryptoKey>();
+  // Keyed by log size, which only ever grows: cheap proof the log hasn't
+  // changed since, so a whole pull page doesn't re-derive every patient's
+  // key from scratch per row.
+  let cache: { readonly size: number; readonly keys: Keys } | undefined;
 
-  async function currentKeys(): Promise<Keys> {
-    const ws = await workspace;
-    const fromLog = await keyMapFrom(replication.export({}), ws);
-    return { workspace: ws, content: (scope) => harvested.get(scope) ?? fromLog.content(scope) };
+  async function currentKeys(ws: CryptoKey): Promise<Keys> {
+    const ops = replication.export({});
+    if (!cache || cache.size !== ops.length) {
+      cache = { size: ops.length, keys: await keyMapFrom(ops, ws) };
+    }
+    const fromLog = cache.keys;
+    return { workspace: ws, content: (scope) => fromLog.content(scope) ?? harvested.get(scope) };
   }
 
   return {
     async seal(op) {
-      const sealed = await envelopeSeal(op, await currentKeys(), epoch, sealedWithFor(op));
+      // Awaited outside any try/catch: a broken workspace key is an
+      // infrastructure failure, not a per-row one, and must propagate.
+      const ws = await workspace;
+      const sealed = await envelopeSeal(op, await currentKeys(ws), epoch, sealedWithFor(op));
       return JSON.stringify(sealed);
     },
 
     async open(payload) {
+      const ws = await workspace;
       try {
         const sealed = JSON.parse(payload) as Sealed;
-        const opened = await envelopeOpen(sealed, await currentKeys());
+        const opened = await envelopeOpen(sealed, await currentKeys(ws));
         if (!opened.ok) return { unreadable: true };
         if (opened.op.type === "event" && opened.op.entity.kind === "patientKey") {
           const { wrapped } = opened.op.payload as { readonly wrapped: string };
-          harvested.set(opened.op.scope, await unwrapKey(wrapped, await workspace));
+          harvested.set(opened.op.scope, await unwrapKey(wrapped, ws));
         }
         return opened.op;
       } catch {

@@ -1,4 +1,5 @@
 import { createEngine, type Engine, memoryStore, type Op } from "@multi-class-crdt/engine";
+import { open as envelopeOpen, seal as envelopeSeal } from "@multi-class-crdt/envelope";
 import {
   createPatient,
   registerActor,
@@ -61,9 +62,17 @@ describe("keyMapFrom", () => {
     const workspace = await importWorkspaceKey(WORKSPACE_KEY);
 
     const keys = await keyMapFrom(ops, workspace);
+    const key = keys.content("p1");
 
-    expect(keys.content("p1")).toBeDefined();
-    expect(localStorage.getItem("oncolight.contentKeys")).toBeNull();
+    // A real, usable AES-GCM key — not merely truthy, which a still-wrapped
+    // ciphertext string would also be.
+    expect(key?.algorithm).toEqual({ name: "AES-GCM", length: 256 });
+    // Round-trips the patient's own clinical op under the derived key.
+    const clinicalOp = ops.find((o) => o.entity.kind !== "patientKey")!;
+    const opened = await envelopeOpen(await envelopeSeal(clinicalOp, keys, 0, "content"), keys);
+    expect(opened).toEqual({ ok: true, op: clinicalOp });
+
+    expect(localStorage.length).toBe(0);
   });
 });
 
@@ -118,5 +127,64 @@ describe("cryptoDeps", () => {
     const { open } = cryptoDeps(engine.replication, WORKSPACE_KEY, 0);
 
     expect(await open("not valid json at all")).toEqual({ unreadable: true });
+  });
+
+  it("resolves a scope's key from the log, even when an earlier harvest disagrees", async () => {
+    const a = await replicaWith("aparelho-1");
+    await commitWithKeys(a, WORKSPACE_KEY, createPatient("p1", { name: "Ana" }));
+    const aKeyOp = a.replication.export({}).find((o) => o.entity.kind === "patientKey")!;
+
+    const { seal, open } = cryptoDeps(a.replication, WORKSPACE_KEY, 0);
+    // Harvests a's own key via a round trip, exactly as a real pull would.
+    await open(await seal(aKeyOp));
+
+    // b independently creates the same patient id before ever syncing — the
+    // hole the review found: two key operations now exist for scope "p1".
+    const b = await replicaWith("aparelho-2");
+    await commitWithKeys(b, WORKSPACE_KEY, createPatient("p1", { name: "Beatriz" }));
+    const bKeyOp = b.replication.export({}).find((o) => o.entity.kind === "patientKey")!;
+    // b's replica id sorts after a's, so once imported it is the log's own resolution.
+    await a.replication.import([bKeyOp]);
+
+    const clinicalUnderB = b.replication.export({}).find((o) => o.entity.kind !== "patientKey")!;
+    const { seal: sealForB } = cryptoDeps(b.replication, WORKSPACE_KEY, 0);
+    const row = await sealForB(clinicalUnderB);
+
+    // If the stale harvest won instead of the log, this would be unreadable.
+    expect(await open(row)).toEqual(clinicalUnderB);
+  });
+
+  it("rebuilds the key map when the log changes, not only once per instance", async () => {
+    const engine = await replicaWith();
+    await commitWithKeys(engine, WORKSPACE_KEY, createPatient("p1", { name: "Um" }));
+    const { seal } = cryptoDeps(engine.replication, WORKSPACE_KEY, 0);
+    const firstClinical = engine.replication
+      .export({})
+      .find((o) => o.entity.kind !== "patientKey")!;
+    await seal(firstClinical);
+
+    // Minted after the first seal() call — a second patient the same instance has never seen.
+    await commitWithKeys(engine, WORKSPACE_KEY, createPatient("p2", { name: "Dois" }));
+    const secondClinical = engine.replication
+      .export({})
+      .find((o) => o.scope === "p2" && o.entity.kind !== "patientKey")!;
+
+    await expect(seal(secondClinical)).resolves.toBeDefined();
+  });
+
+  it("propagates a broken workspace key on open, instead of reporting every row unreadable", async () => {
+    const engine = await replicaWith();
+    const { open } = cryptoDeps(engine.replication, "chave-fake", 0);
+
+    await expect(open("irrelevant-payload")).rejects.toThrow();
+  });
+
+  it("propagates a broken workspace key on seal", async () => {
+    const engine = await replicaWith();
+    await engine.record.commit(registerActor("actor-1", "Ana"));
+    const [op] = engine.replication.export({});
+    const { seal } = cryptoDeps(engine.replication, "chave-fake", 0);
+
+    await expect(seal(op!)).rejects.toThrow();
   });
 });

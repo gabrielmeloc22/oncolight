@@ -360,11 +360,16 @@ describe("SyncStatus, wired to a real provider", () => {
       actor: "bruna" as never,
       replica: "aparelho-2" as never,
     });
+    // b adopts a's key for p1 before writing — one key per scope, as production
+    // requires once a patient exists anywhere, not two independently minted ones.
+    await b.replication.import(
+      a.replication.export({}).filter((o) => o.entity.kind === "patientKey"),
+    );
     await commitWithKeys(b, WORKSPACE_KEY, createPatient("p1", { name: "Beatriz" }));
-    // Sealed for real, key row first — the same order a pull delivers them in.
+    const bOwnOps = b.replication.export({}).filter((o) => o.replica === "aparelho-2");
     const { seal: sealForB } = cryptoDeps(b.replication, WORKSPACE_KEY, 0);
     const bRows = await Promise.all(
-      b.replication.export({}).map(async (op, i) => ({ mark: i + 1, payload: await sealForB(op) })),
+      bOwnOps.map(async (op, i) => ({ mark: i + 1, payload: await sealForB(op) })),
     );
 
     let getCalls = 0;

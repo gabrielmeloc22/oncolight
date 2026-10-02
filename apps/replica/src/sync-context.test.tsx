@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Vault } from "./auth/vault.js";
 import { EngineTestProvider } from "./engine-context.js";
-import { commitWithKeys } from "./keys/workspace-keys.js";
+import { commitWithKeys, cryptoDeps } from "./keys/workspace-keys.js";
 import { deleteCursorDatabase, dexieCursorStore } from "./storage/cursors.js";
 import {
   isActionableDivergence,
@@ -131,6 +131,38 @@ describe("sync-context", () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toContain("/log");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer tok-123");
+  });
+
+  it("seals the wire for real: a recognisable name never appears, and a different workspace key cannot open any row", async () => {
+    const e = await engine();
+    // Long and specific: a short id like "p1" can appear in random ciphertext by pure chance.
+    await e.record.commit(
+      createPatient("paciente-00142-confidencial", { name: "Zuleica Montenegro-Takahashi" }),
+    );
+
+    const fetchMock = stubFetchOk();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+    await settle(result);
+
+    const publishCall = fetchMock.mock.calls.find(
+      ([, init]) => (init as RequestInit | undefined)?.method === "POST",
+    ) as [string, RequestInit];
+    const rawBody = publishCall[1].body as string;
+
+    // Grepping for plaintext only proves the bytes are encoded, not encrypted —
+    // a base64-and-nothing-else "seal" would also pass this. The wrong-key
+    // check below is what a merely-encoded payload cannot survive.
+    expect(rawBody).not.toContain("Zuleica");
+    expect(rawBody).not.toContain("Montenegro");
+    expect(rawBody).not.toContain("paciente-00142-confidencial");
+
+    const rows = JSON.parse(rawBody) as { opId: string; payload: string }[];
+    const { open: openUnderWrongKey } = cryptoDeps(e.replication, btoa("z".repeat(32)), 0);
+    for (const row of rows) {
+      expect(await openUnderWrongKey(row.payload)).toEqual({ unreadable: true });
+    }
   });
 
   it("computes what is left to publish and what came back from a completed sync", async () => {
