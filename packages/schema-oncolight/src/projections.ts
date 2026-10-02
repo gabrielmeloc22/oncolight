@@ -23,6 +23,7 @@ import {
   type StateClass,
   sameEntity,
   UNRESOLVED,
+  WORKSPACE,
 } from "@multi-class-crdt/engine";
 import {
   type Answered,
@@ -140,6 +141,31 @@ export const recentSessions: Projection<RecentSession[]> = {
     );
   },
 };
+
+let actorNamesProjection: Projection<ReadonlyMap<string, string>> | undefined;
+
+/**
+ * Only actors `registerActor` has named. An author the log never registered is
+ * simply absent here — falling back to the raw id is the screen's call, not this
+ * fold's. Scoped to the reserved workspace scope, where every actor op lands, so
+ * this never scans the whole log. Memoized: `select` identifies projections by reference.
+ */
+export function actorNames(): Projection<ReadonlyMap<string, string>> {
+  if (actorNamesProjection) return actorNamesProjection;
+  actorNamesProjection = {
+    name: "actorNames",
+    scope: WORKSPACE,
+    fold(ops, schema) {
+      const names = new Map<string, string>();
+      for (const ref of entitiesOf(ops, "actor")) {
+        const name = text(attributesOf(ops, ref, schema).name);
+        if (name !== "") names.set(ref.id, name);
+      }
+      return names;
+    },
+  };
+  return actorNamesProjection;
+}
 
 const cache = new Map<string, Projection<PatientProfile | undefined>>();
 

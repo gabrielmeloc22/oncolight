@@ -1,5 +1,5 @@
 import { amend, createEngine, event, memoryStore } from "@multi-class-crdt/engine";
-import { createPatient, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
+import { createPatient, registerActor, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it } from "vitest";
@@ -45,6 +45,21 @@ describe("PatientAudit", () => {
     expect(screen.getByText("Registro de sessão incluído")).toBeDefined();
     expect(screen.getByText("Dado cadastral de paciente atualizado")).toBeDefined();
     expect(screen.getAllByText(/ana · Aparelho aparelho-1/).length).toBe(2);
+  });
+
+  it("shows the author's name, never the raw id", async () => {
+    const e = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "actor-1" as never,
+      replica: "aparelho-1" as never,
+    });
+    await e.record.commit(registerActor("actor-1", "Ana"));
+    await e.record.commit(createPatient("p1", { name: "Paciente" }));
+    mount(e);
+
+    expect(await screen.findByText(/Ana/)).toBeDefined();
+    expect(screen.queryByText(/actor-1/)).toBeNull();
   });
 
   it("shows a retracted entry struck through, never absent", async () => {

@@ -1,4 +1,9 @@
-import { type AuditEntry, patientAudit, patientProfile } from "@multi-class-crdt/schema-oncolight";
+import {
+  type AuditEntry,
+  actorNames,
+  patientAudit,
+  patientProfile,
+} from "@multi-class-crdt/schema-oncolight";
 import { Link, useParams } from "react-router";
 import { useProjection } from "../../engine-context.js";
 import { BackLink } from "../BackLink.js";
@@ -30,6 +35,7 @@ export function PatientAudit() {
   const { id = "" } = useParams();
   const patient = useProjection(patientProfile(id));
   const entries = useProjection(patientAudit(id));
+  const names = useProjection(actorNames());
 
   if (!patient) return <p className="p-6 text-text-muted">Paciente não encontrado.</p>;
 
@@ -49,7 +55,7 @@ export function PatientAudit() {
         ) : (
           <ul className="space-y-3">
             {roots.map((node) => (
-              <AuditRow key={node.opId} node={node} />
+              <AuditRow key={node.opId} node={node} names={names} />
             ))}
           </ul>
         )}
@@ -61,7 +67,10 @@ export function PatientAudit() {
   );
 }
 
-function AuditRow({ node }: { node: AuditNode }) {
+function AuditRow({ node, names }: { node: AuditNode; names: ReadonlyMap<string, string> }) {
+  // An unregistered author falls back to the raw id here, in the screen — the
+  // projection only ever reports actors the log actually named.
+  const author = names.get(node.actor) ?? node.actor;
   return (
     <li>
       <div className="rounded-card border border-border bg-surface p-3">
@@ -83,15 +92,15 @@ function AuditRow({ node }: { node: AuditNode }) {
         {/* Author and device together: makes replication legible — a person and a machine behind each entry. */}
         <p
           className="mt-1 truncate text-xs text-text-muted"
-          title={`Autor: ${node.actor} · Aparelho: ${node.replica}`}
+          title={`Autor: ${author} · Aparelho: ${node.replica}`}
         >
-          {node.actor} · Aparelho {node.replica}
+          {author} · Aparelho {node.replica}
         </p>
       </div>
       {node.children.length > 0 && (
         <ul className="ml-4 mt-2 space-y-2 border-l border-border pl-3">
           {node.children.map((child) => (
-            <AuditRow key={child.opId} node={child} />
+            <AuditRow key={child.opId} node={child} names={names} />
           ))}
         </ul>
       )}

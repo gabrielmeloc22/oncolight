@@ -3,6 +3,7 @@ import {
   createPatient,
   patientAudit,
   patientProfile,
+  registerActor,
   schemaOncoLight,
   sessionDetail,
   updatePatient,
@@ -193,6 +194,24 @@ describe("DivergenceReview", () => {
     expect(screen.getByText(/Este aparelho · /)).toBeDefined();
     expect(screen.getByText(/Outro aparelho · /)).toBeDefined();
     expect(screen.getByText("Exibido")).toBeDefined();
+  });
+
+  it("shows a registered author's name beside the device, never the raw id", async () => {
+    const a = await engineAs("actor-1", "aparelho-1");
+    await a.record.commit(registerActor("actor-1", "Ana"));
+    await a.record.commit(createPatient("p1", { name: "Paciente", diagnosis: "LLA" }));
+    const b = await engineAs("actor-2", "aparelho-2");
+    await b.record.commit(registerActor("actor-2", "Bruna"));
+    await b.record.commit(createPatient("p1", { diagnosis: "LMA" }));
+    await a.replication.import(b.replication.export({}));
+    mount(a);
+
+    await userEvent.click(screen.getByText("Diagnóstico"));
+
+    expect(screen.getByText(/Ana · Este aparelho/)).toBeDefined();
+    expect(screen.getByText(/Bruna · Outro aparelho/)).toBeDefined();
+    expect(screen.queryByText(/actor-1/)).toBeNull();
+    expect(screen.queryByText(/actor-2/)).toBeNull();
   });
 
   it("resolves by keeping a candidate, and the divergence disappears", async () => {

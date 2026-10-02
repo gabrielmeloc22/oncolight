@@ -5,6 +5,7 @@ import {
   newOpId,
   type OpDraft,
   type OpId,
+  WORKSPACE,
 } from "@multi-class-crdt/engine";
 import {
   type ApplicationPayload,
@@ -62,6 +63,12 @@ export function retractDeath(id: string, reason: string, deathOpIds: readonly Op
 // bucket as the rest of that patient's log.
 export function distributeKey(patientId: string, wrapped: string): OpDraft[] {
   return [event({ kind: "patientKey", id: patientId }, patientId, { wrapped })];
+}
+
+// Reserved scope, not a patient's: an actor isn't about any one patient, and
+// landing in a patient's bucket would surface it on that patient's audit trail.
+export function registerActor(actorId: string, name: string): OpDraft[] {
+  return [attribute({ kind: "actor", id: actorId }, WORKSPACE, "name", name)];
 }
 
 export type SessionDraft = {

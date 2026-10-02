@@ -5,14 +5,22 @@ import {
   event,
   memoryStore,
   type Op,
+  type OpDraft,
   type Projection,
   resolutionsOf,
 } from "@multi-class-crdt/engine";
 import { describe, expect, it } from "vitest";
 import { type Answered, UNANSWERED } from "./entities.js";
 import { OAG_CATEGORIES } from "./instruments.js";
-import { changeStatus, createPatient, retractDeath, updatePatient } from "./intents.js";
 import {
+  changeStatus,
+  createPatient,
+  registerActor,
+  retractDeath,
+  updatePatient,
+} from "./intents.js";
+import {
+  actorNames,
   ageAt,
   deathRetraction,
   divergenceReview,
@@ -34,6 +42,14 @@ const engine = () =>
     replica: "a" as never,
     now: () => 1_000,
   });
+
+// Commits drafts into a fresh engine and exposes a synchronous `project` —
+// mirrors intents.test.ts's helper of the same name.
+async function engineWith(drafts: readonly OpDraft[]) {
+  const e = await engine();
+  await e.record.commit(drafts);
+  return { project: <T>(p: Projection<T>) => e.record.select(p).get() };
+}
 
 describe("patientList", () => {
   it("lists patients with name and status", async () => {
@@ -603,6 +619,30 @@ describe("patientAudit", () => {
 
   it("memoizes by id so select() does not leak a slot per render", () => {
     expect(patientAudit("p1")).toBe(patientAudit("p1"));
+  });
+});
+
+describe("actorNames", () => {
+  it("resolves an author id to the name recorded in the log", async () => {
+    const e = await engineWith([...registerActor("actor-1", "Ana"), ...createPatient("p1", {})]);
+
+    expect(e.project(actorNames()).get("actor-1")).toBe("Ana");
+  });
+
+  it("falls back to the id when the actor was never registered", async () => {
+    const e = await engineWith(createPatient("p1", {}));
+
+    expect(e.project(actorNames()).get("actor-9")).toBeUndefined();
+  });
+
+  it("does not leak into a patient's audit trail — an actor op carries no patient scope", async () => {
+    const e = await engineWith([
+      ...registerActor("actor-1", "Ana"),
+      ...createPatient("p1", { name: "Lucas" }),
+    ]);
+
+    const kinds = e.project(patientAudit("p1")).map((entry) => entry.kind);
+    expect(kinds).not.toContain("actor");
   });
 });
 

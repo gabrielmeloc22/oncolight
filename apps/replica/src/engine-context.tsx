@@ -1,6 +1,6 @@
 import type { Engine, Projection } from "@multi-class-crdt/engine";
 import { createEngine } from "@multi-class-crdt/engine";
-import { schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
+import { actorNames, registerActor, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
 import {
   createContext,
   type ReactNode,
@@ -25,13 +25,17 @@ export function EngineProvider({ vault, children }: { vault: Vault; children: Re
       schema: schemaOncoLight,
       actor: vault.actorId as never,
       replica: thisReplicaId(),
-    }).then((e) => {
+    }).then(async (e) => {
+      // First access for this actor id: the vault knows the name, the log doesn't yet.
+      if (!e.record.select(actorNames()).get().has(vault.actorId)) {
+        await e.record.commit(registerActor(vault.actorId, vault.actorName));
+      }
       if (alive) setEngine(e);
     });
     return () => {
       alive = false;
     };
-  }, [vault.actorId]);
+  }, [vault.actorId, vault.actorName]);
 
   if (!engine) return <p className="p-6 text-text-muted">Abrindo registro...</p>;
   return <Ctx.Provider value={engine}>{children}</Ctx.Provider>;

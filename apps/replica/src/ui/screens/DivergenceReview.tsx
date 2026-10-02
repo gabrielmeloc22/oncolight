@@ -1,5 +1,6 @@
 import { type AmendmentBody, amend, type ReplicaId } from "@multi-class-crdt/engine";
 import {
+  actorNames,
   type CorrectionCandidate,
   type CorrectionDivergence,
   type DivergenceCandidate,
@@ -109,16 +110,20 @@ function DivergenceRow({ row }: { readonly row: DivergenceReviewRow }) {
   );
 }
 
-// The actor is a fresh id minted at login (see Login.tsx), never tied to a real name —
-// showing it would just be a second hash. The device is legible as one bit: this one, or another one.
+// The device is legible as one bit even once the actor is named: the same person
+// can write from more than one device.
 function deviceLabel(replica: ReplicaId): string {
   return replica === thisReplicaId() ? "Este aparelho" : "Outro aparelho";
 }
 
 function CandidateInfo({ candidate }: { readonly candidate: DivergenceCandidate }) {
+  const names = useProjection(actorNames());
+  // An unregistered author falls back to the raw id here, in the screen — the
+  // projection only ever reports actors the log actually named.
+  const author = names.get(candidate.actor) ?? candidate.actor;
   return (
     <p className="text-xs text-text-muted">
-      {deviceLabel(candidate.replica)} · {formatWhen(candidate.at)}
+      {author} · {deviceLabel(candidate.replica)} · {formatWhen(candidate.at)}
     </p>
   );
 }
