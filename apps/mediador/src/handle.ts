@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Db } from "./db.js";
 
 /**
- * The mediador's four endpoints, over `Request`/`Response`; `node:http`
+ * The mediador's five endpoints, over `Request`/`Response`; `node:http`
  * adapts to it in server.ts. The payload is never parsed — dedup runs on
  * `opId` alone. Every response, including errors, carries CORS headers,
  * or a browser's fetch treats a 401/413 as a bare network failure.
@@ -10,6 +10,9 @@ import type { Db } from "./db.js";
 
 /** Cap on one pull's page; the exchange repeats the call until caught up. */
 const PULL_LIMIT = 500;
+
+/** How long an admission grant stays redeemable after it is issued. */
+const GRANT_TTL_MS = 10 * 60 * 1000;
 
 /** Vite's dev-server default port. */
 export const DEFAULT_ALLOWED_ORIGIN = "http://localhost:5173";
@@ -61,7 +64,8 @@ async function handleRegisterReplica(req: Request, db: Db): Promise<Response> {
   const body = await readJsonBody(req);
   if (!body.ok) return jsonResponse(400, { error: "invalid JSON body" });
 
-  const replicaId = (body.value as { replicaId?: unknown } | null)?.replicaId;
+  const value = body.value as { replicaId?: unknown; grant?: unknown } | null;
+  const replicaId = value?.replicaId;
   if (typeof replicaId !== "string" || replicaId.length === 0) {
     return jsonResponse(400, { error: "replicaId is required" });
   }
@@ -69,13 +73,36 @@ async function handleRegisterReplica(req: Request, db: Db): Promise<Response> {
   // 256-bit token; only its hash is stored, so a DB dump yields no working
   // credential.
   const token = randomBytes(32).toString("hex");
-  const result = db.registerReplica(replicaId, hashToken(token));
+  const grant = value?.grant;
 
+  // A grant is how a replica beyond the bootstrap one gets in. Used,
+  // expired and forged all refuse identically, so a presented grant never
+  // tells an attacker which of the three it was.
+  if (typeof grant === "string") {
+    if (!db.redeemGrant(hashToken(grant), Date.now()).ok) {
+      return jsonResponse(403, { error: "invalid, expired, or already used admission grant" });
+    }
+    db.registerReplica(replicaId, hashToken(token), true);
+    return jsonResponse(201, { token });
+  }
+
+  const result = db.registerReplica(replicaId, hashToken(token));
   if (!result.ok) {
     return jsonResponse(409, { error: "this workspace already has a registered replica" });
   }
 
   return jsonResponse(201, { token });
+}
+
+async function handleCreateAdmission(req: Request, db: Db): Promise<Response> {
+  const replicaId = authenticate(req, db);
+  if (!replicaId) return jsonResponse(401, { error: "unauthorized" });
+
+  // Only the hash is stored; the plaintext grant is handed back once, now.
+  const grant = randomBytes(32).toString("hex");
+  db.createGrant(hashToken(grant), Date.now() + GRANT_TTL_MS);
+
+  return jsonResponse(201, { grant });
 }
 
 type PublishItem = { readonly opId: string; readonly payload: string };
@@ -141,6 +168,10 @@ async function routeRequest(req: Request, db: Db, url: URL): Promise<Response> {
 
   if (req.method === "POST" && url.pathname === "/replicas") {
     return handleRegisterReplica(req, db);
+  }
+
+  if (req.method === "POST" && url.pathname === "/admissions") {
+    return handleCreateAdmission(req, db);
   }
 
   if (req.method === "POST" && url.pathname === "/log") {

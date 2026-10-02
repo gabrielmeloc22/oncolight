@@ -145,6 +145,46 @@ describe("openDb", () => {
     });
   });
 
+  describe("registerReplica — admitted by grant", () => {
+    it("registers an additional replica when admitted by grant, despite an existing one", () => {
+      const db = openDb(":memory:");
+
+      db.registerReplica("replica-a", "hash-a");
+      const second = db.registerReplica("replica-b", "hash-b", true);
+
+      expect(second.ok).toBe(true);
+      expect(db.replicaCount()).toBe(2);
+    });
+  });
+
+  describe("createGrant / redeemGrant — one-time admission", () => {
+    it("redeems a freshly created, unexpired grant", () => {
+      const db = openDb(":memory:");
+      db.createGrant("h", Date.now() + 600_000);
+
+      expect(db.redeemGrant("h", Date.now()).ok).toBe(true);
+    });
+
+    it("refuses a grant already used", () => {
+      const db = openDb(":memory:");
+      db.createGrant("h", Date.now() + 600_000);
+      db.redeemGrant("h", Date.now());
+
+      expect(db.redeemGrant("h", Date.now()).ok).toBe(false);
+    });
+
+    it("refuses a grant past its expiry", () => {
+      const db = openDb(":memory:");
+      db.createGrant("h", Date.now() - 1);
+
+      expect(db.redeemGrant("h", Date.now()).ok).toBe(false);
+    });
+
+    it("refuses a grant that was never issued", () => {
+      expect(openDb(":memory:").redeemGrant("forged", Date.now()).ok).toBe(false);
+    });
+  });
+
   describe("allowReopen — the ONCOLIGHT_REOPEN_SIGNUP escape hatch", () => {
     it("refuses a second replica exactly as before when allowReopen is left unset", () => {
       const db = openDb(":memory:");

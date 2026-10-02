@@ -7,9 +7,11 @@ import Database from "better-sqlite3";
 export type Db = {
   append(opId: string, payload: string): { inserted: boolean };
   since(mark: number, limit: number): { mark: number; payload: string }[];
-  registerReplica(replicaId: string, tokenHash: string): { ok: boolean };
+  registerReplica(replicaId: string, tokenHash: string, admittedByGrant?: boolean): { ok: boolean };
   replicaCount(): number;
   replicaForToken(tokenHash: string): string | undefined;
+  createGrant(grantHash: string, expiresAt: number): void;
+  redeemGrant(grantHash: string, now: number): { ok: boolean };
 };
 
 export type OpenDbOptions = {
@@ -37,6 +39,12 @@ export function openDb(path: string, options: OpenDbOptions = {}): Db {
       token_hash TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS admissions(
+      grant_hash TEXT PRIMARY KEY,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER
+    );
   `);
 
   const insertOp = db.prepare(
@@ -50,6 +58,12 @@ export function openDb(path: string, options: OpenDbOptions = {}): Db {
   );
   const selectReplicaCount = db.prepare("SELECT COUNT(*) AS count FROM replicas");
   const selectReplicaByToken = db.prepare("SELECT replica_id FROM replicas WHERE token_hash = ?");
+  const insertGrant = db.prepare(
+    "INSERT INTO admissions (grant_hash, created_at, expires_at) VALUES (?, ?, ?)",
+  );
+  const redeemGrantStmt = db.prepare(
+    "UPDATE admissions SET used_at = ? WHERE grant_hash = ? AND used_at IS NULL AND expires_at > ?",
+  );
 
   function replicaCount(): number {
     const row = selectReplicaCount.get() as { count: number };
@@ -66,11 +80,12 @@ export function openDb(path: string, options: OpenDbOptions = {}): Db {
       return selectSince.all(mark, limit) as { mark: number; payload: string }[];
     },
 
-    registerReplica(replicaId, tokenHash) {
-      // A workspace admits one replica; allowReopen lifts the limit
-      // entirely for as long as this database is open. better-sqlite3 is
-      // synchronous, so this check and the insert below can't race.
-      if (!allowReopen && replicaCount() > 0) return { ok: false };
+    registerReplica(replicaId, tokenHash, admittedByGrant = false) {
+      // A workspace admits one free replica; every one after that needs a
+      // grant redeemed by the caller. allowReopen lifts the limit entirely.
+      // better-sqlite3 is synchronous, so this check and the insert below
+      // can't race.
+      if (!allowReopen && !admittedByGrant && replicaCount() > 0) return { ok: false };
       insertReplica.run(replicaId, tokenHash, Date.now());
       return { ok: true };
     },
@@ -80,6 +95,17 @@ export function openDb(path: string, options: OpenDbOptions = {}): Db {
     replicaForToken(tokenHash) {
       const row = selectReplicaByToken.get(tokenHash) as { replica_id: string } | undefined;
       return row?.replica_id;
+    },
+
+    createGrant(grantHash, expiresAt) {
+      insertGrant.run(grantHash, Date.now(), expiresAt);
+    },
+
+    // One statement, decided by rows affected, so a concurrent redemption
+    // of the same grant can't both see it as unused.
+    redeemGrant(grantHash, now) {
+      const result = redeemGrantStmt.run(now, grantHash, now);
+      return { ok: result.changes > 0 };
     },
   };
 }
