@@ -1,4 +1,4 @@
-import { EMPTY_VV } from "@multi-class-crdt/engine";
+import { EMPTY_VV, type Op } from "@multi-class-crdt/engine";
 import {
   createExchange,
   type Divergence,
@@ -24,6 +24,19 @@ import { dexieCursorStore } from "./storage/cursors.js";
 
 function mediadorBaseUrl(): string {
   return import.meta.env.VITE_MEDIADOR_URL ?? window.location.origin;
+}
+
+// Placeholder until the composition root closes seal/open over real key material: same bytes as before, just through the new seam.
+async function plainSeal(op: Op): Promise<string> {
+  return JSON.stringify(op);
+}
+
+async function plainOpen(payload: string): Promise<Op | { readonly unreadable: true }> {
+  try {
+    return JSON.parse(payload) as Op;
+  } catch {
+    return { unreadable: true };
+  }
 }
 
 const SYNC_INTERVAL_MS = 5 * 60 * 1000;
@@ -88,7 +101,14 @@ export function SyncProvider({
   const composed = useMemo(() => {
     if (!token) return undefined;
     const cursors = dexieCursorStore();
-    const deps: ExchangeDeps = { replication, cursors, token, baseUrl: mediadorBaseUrl() };
+    const deps: ExchangeDeps = {
+      replication,
+      cursors,
+      token,
+      baseUrl: mediadorBaseUrl(),
+      seal: plainSeal,
+      open: plainOpen,
+    };
     return { exchange: createExchange(deps), cursors };
   }, [replication, token]);
 

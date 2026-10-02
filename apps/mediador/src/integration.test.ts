@@ -1,5 +1,12 @@
 import type { AddressInfo } from "node:net";
-import { amend, createEngine, type Engine, memoryStore, type OpId } from "@multi-class-crdt/engine";
+import {
+  amend,
+  createEngine,
+  type Engine,
+  memoryStore,
+  type Op,
+  type OpId,
+} from "@multi-class-crdt/engine";
 import { type CursorStore, createExchange, type VersionVector } from "@multi-class-crdt/exchange";
 import {
   amendSession,
@@ -47,6 +54,19 @@ async function registerReplica(db: Db, replicaId: string): Promise<string> {
   return body.token;
 }
 
+// The real seal/open live in the replica; this test only needs the wire to carry the same bytes.
+async function plainSeal(op: Op): Promise<string> {
+  return JSON.stringify(op);
+}
+
+async function plainOpen(payload: string): Promise<Op | { readonly unreadable: true }> {
+  try {
+    return JSON.parse(payload) as Op;
+  } catch {
+    return { unreadable: true };
+  }
+}
+
 function memoryCursors(): CursorStore {
   let state: { lastPublishedVV: VersionVector; lastMark: number } = {
     lastPublishedVV: {},
@@ -77,6 +97,8 @@ function exchangeFor(engine: Engine, token: string, fetchImpl: typeof globalThis
     cursors: memoryCursors(),
     token,
     baseUrl: BASE,
+    seal: plainSeal,
+    open: plainOpen,
     fetch: fetchImpl,
   });
 }
@@ -592,6 +614,8 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
         cursors: memoryCursors(),
         token,
         baseUrl,
+        seal: plainSeal,
+        open: plainOpen,
       });
       const published = await exSource.publish();
       expect(published.published).toBe(BATCH);

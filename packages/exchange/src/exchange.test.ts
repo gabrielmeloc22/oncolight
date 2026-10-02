@@ -8,18 +8,36 @@ import {
   type VersionVector,
 } from "./exchange.js";
 
-function fakeOp(id: string, replica: string, seq: number): Op {
+function fakeOp(
+  id: string,
+  replica: string,
+  seq: number,
+  payload: Readonly<Record<string, unknown>> = {},
+): Op {
   return {
     type: "event",
     id: id as never,
     entity: { kind: "test", id: "e1" },
     scope: "e1",
-    payload: {},
+    payload,
     actor: replica as never,
     replica: replica as never,
     vv: { [replica]: seq },
     at: 0,
   };
+}
+
+/** Most tests don't care what crosses the wire, only that something does; this round-trips untouched. */
+async function jsonSeal(op: Op): Promise<string> {
+  return JSON.stringify(op);
+}
+
+async function jsonOpen(payload: string): Promise<Op | { readonly unreadable: true }> {
+  try {
+    return JSON.parse(payload) as Op;
+  } catch {
+    return { unreadable: true };
+  }
 }
 
 function joinVV(a: VersionVector, b: VersionVector): VersionVector {
@@ -108,6 +126,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -122,6 +142,31 @@ describe("createExchange", () => {
     expect(sent.map((item) => item.opId).sort()).toEqual(["3", "4", "5"]);
   });
 
+  it("publishes exactly what seal returned, never the operation itself", async () => {
+    const op = fakeOp("1", "a", 1, { note: "patient-1 only seal is allowed to see this" });
+    const engine = fakeReplication([op]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const fetchMock = vi.fn().mockResolvedValue(okResponse());
+    const seal = vi.fn(async (sealed: Op) => `sealed:${sealed.id}`);
+    const exchange = createExchange({
+      replication: engine.port,
+      cursors,
+      token: "tok",
+      baseUrl: "https://mediador.local",
+      seal,
+      open: jsonOpen,
+      fetch: fetchMock,
+    });
+
+    await exchange.publish();
+
+    // seal received the real operation, but the wire only ever carries what it returned.
+    expect(seal).toHaveBeenCalledWith(op);
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const sent = JSON.parse(init.body as string) as { opId: string; payload: string }[];
+    expect(sent).toEqual([{ opId: "1", payload: "sealed:1" }]);
+  });
+
   it("advances the published cursor only after a successful publish", async () => {
     const engine = fakeReplication([fakeOp("1", "a", 1), fakeOp("2", "a", 2)]);
     const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
@@ -131,6 +176,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -154,6 +201,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -188,6 +237,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -226,6 +277,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -257,6 +310,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -282,6 +337,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -299,6 +356,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -319,6 +378,8 @@ describe("createExchange", () => {
       cursors,
       token: "secret-token-123",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -350,6 +411,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -375,6 +438,8 @@ describe("createExchange", () => {
         cursors,
         token: "tok",
         baseUrl: "https://mediador.local",
+        seal: jsonSeal,
+        open: jsonOpen,
         fetch: fetchMock,
         publishBatchSize: 2,
       });
@@ -406,6 +471,8 @@ describe("createExchange", () => {
         cursors,
         token: "tok",
         baseUrl: "https://mediador.local",
+        seal: jsonSeal,
+        open: jsonOpen,
         fetch: fetchMock,
         publishBatchSize: 2,
       });
@@ -427,6 +494,8 @@ describe("createExchange", () => {
         cursors,
         token: "tok",
         baseUrl: "https://mediador.local",
+        seal: jsonSeal,
+        open: jsonOpen,
         fetch: fetchMock,
         publishBatchSize: 500,
       });
@@ -475,6 +544,8 @@ describe("createExchange", () => {
         cursors,
         token: "tok",
         baseUrl: "https://mediador.local",
+        seal: jsonSeal,
+        open: jsonOpen,
         fetch: fetchMock,
         publishBatchSize: 5,
       });
@@ -504,6 +575,8 @@ describe("createExchange", () => {
         cursors,
         token: "tok",
         baseUrl: "https://mediador.local",
+        seal: jsonSeal,
+        open: jsonOpen,
         fetch: fetchMock,
         publishBatchSize: 5,
       });
@@ -540,6 +613,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -554,6 +629,32 @@ describe("createExchange", () => {
         .map((o) => o.id)
         .sort(),
     ).toEqual(["x1", "x3"]);
+  });
+
+  it("counts a row open refuses, without ever importing it", async () => {
+    const engine = fakeReplication([]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const rows = [{ mark: 1, payload: "anything" }];
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(okResponse(rows))
+      .mockResolvedValueOnce(okResponse([]));
+    const exchange = createExchange({
+      replication: engine.port,
+      cursors,
+      token: "tok",
+      baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: async () => ({ unreadable: true }),
+      fetch: fetchMock,
+    });
+
+    const result = await exchange.requestSince();
+
+    expect(result.unreadable).toBe(1);
+    expect(result.applied).toBe(0);
+    // import() runs on both the row's page and the trailing empty one, always with an empty list: the row never entered it.
+    expect(engine.importCalls).toEqual([[], []]);
   });
 
   it("keeps the unreadable count from pages that already drained when a later page fails", async () => {
@@ -572,6 +673,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -599,6 +702,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -617,6 +722,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 
@@ -648,6 +755,8 @@ describe("createExchange", () => {
       cursors,
       token: "tok",
       baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
       fetch: fetchMock,
     });
 

@@ -9,7 +9,7 @@ import type { Divergence, Engine, ImportResult, Op, VersionVector } from "@multi
 export type { Divergence, ImportResult, VersionVector };
 
 export type PullResult = ImportResult & {
-  /** Rows skipped because they couldn't be parsed. Counted, never silently dropped. */
+  /** Rows skipped because they couldn't be opened. Counted, never silently dropped. */
   readonly unreadable: number;
 };
 
@@ -46,6 +46,10 @@ export type ExchangeDeps = {
   readonly fetch?: typeof globalThis.fetch;
   /** Caps operations per `publish()` POST; above this the backlog is sent as multiple requests instead of one that could 413 forever. Defaults to `DEFAULT_PUBLISH_BATCH_SIZE`. */
   readonly publishBatchSize?: number;
+  /** Functions, not a key: this package never learns what protects a payload, only that one goes out. */
+  readonly seal: (op: Op) => Promise<string>;
+  /** Mirrors `seal`: a row that won't open is reported, never thrown or guessed at. */
+  readonly open: (payload: string) => Promise<Op | { readonly unreadable: true }>;
 };
 
 /** Row shape returned by `GET /log?since=`: a mark and an opaque payload. */
@@ -106,7 +110,9 @@ export function createExchange(deps: ExchangeDeps): {
       let published = 0;
       for (let start = 0; start < toPublish.length; start += publishBatchSize) {
         const batch = toPublish.slice(start, start + publishBatchSize);
-        const body = batch.map((op) => ({ opId: op.id, payload: JSON.stringify(op) }));
+        const body = await Promise.all(
+          batch.map(async (op) => ({ opId: op.id, payload: await deps.seal(op) })),
+        );
         const res = await fetchFn(`${deps.baseUrl}/log`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...authHeader },
@@ -143,14 +149,15 @@ export function createExchange(deps: ExchangeDeps): {
           }
 
           const rows = (await res.json()) as readonly LogRow[];
-          // An unparseable row is skipped and counted, not thrown, or the cursor
-          // would stick, re-fetching and re-throwing the same page forever.
+          // A row that won't open is skipped and counted, not imported, or the
+          // cursor would stick, re-fetching the same page forever.
           const incoming: Op[] = [];
           for (const row of rows) {
-            try {
-              incoming.push(JSON.parse(row.payload) as Op);
-            } catch {
+            const opened = await deps.open(row.payload);
+            if ("unreadable" in opened) {
               unreadable++;
+            } else {
+              incoming.push(opened);
             }
           }
 
