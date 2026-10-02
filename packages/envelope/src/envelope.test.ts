@@ -4,9 +4,6 @@ import { expect, it } from "vitest";
 import { open, seal } from "./envelope.js";
 import { generateKey, type Keys } from "./keys.js";
 
-// Mirrors `WORKSPACE` in packages/engine/src/ids.ts.
-const WORKSPACE_SCOPE = "__workspace__";
-
 async function testKeys(scope: string): Promise<Keys> {
   const workspace = await generateKey();
   const content = await generateKey();
@@ -35,6 +32,12 @@ function flipOneByte(payload: string): string {
   return btoa(String.fromCharCode(...bytes));
 }
 
+// Excludes fc.jsonValue()'s floats: `toEqual` tells -0 apart from 0, so a generated
+// -0 would fail the round-trip assertion on an input the seal/open pair handled correctly.
+function jsonLeaf(): fc.Arbitrary<unknown> {
+  return fc.oneof(fc.boolean(), fc.integer(), fc.string(), fc.constant(null));
+}
+
 function arbitraryOp(): fc.Arbitrary<Op> {
   const base = fc.record({
     id: fc.string({ minLength: 1, maxLength: 8 }),
@@ -49,18 +52,18 @@ function arbitraryOp(): fc.Arbitrary<Op> {
   const variant = fc.oneof(
     fc.record({
       type: fc.constant<"event">("event"),
-      payload: fc.dictionary(fc.string(), fc.jsonValue()),
+      payload: fc.dictionary(fc.string(), jsonLeaf()),
     }),
     fc.record({
       type: fc.constant<"attribute">("attribute"),
       field: fc.string({ minLength: 1 }),
-      value: fc.jsonValue(),
+      value: jsonLeaf(),
     }),
     fc.record({
       type: fc.constant<"amendment">("amendment"),
       target: fc.string({ minLength: 1 }),
       payload: fc.oneof(
-        fc.record({ replaces: fc.dictionary(fc.string(), fc.jsonValue()) }),
+        fc.record({ replaces: fc.dictionary(fc.string(), jsonLeaf()) }),
         fc.record({ retracts: fc.record({ reason: fc.string() }) }),
       ),
     }),
@@ -89,7 +92,7 @@ it("seals and opens, round trip", async () => {
   const keys = await testKeys("patient-1");
   const op = fakeOp("op-1", "patient-1");
 
-  const sealed = await seal(op, keys, 1);
+  const sealed = await seal(op, keys, 1, "content");
   const opened = await open(sealed, keys);
 
   expect(opened.ok).toBe(true);
@@ -98,7 +101,7 @@ it("seals and opens, round trip", async () => {
 
 it("puts nothing readable outside the seal", async () => {
   const keys = await testKeys("patient-1");
-  const sealed = await seal(fakeOp("op-1", "patient-1"), keys, 1);
+  const sealed = await seal(fakeOp("op-1", "patient-1"), keys, 1, "content");
 
   // The id is the only thing left in the clear; neither scope, content nor author appear.
   expect(sealed.payload).not.toContain("patient-1");
@@ -107,7 +110,7 @@ it("puts nothing readable outside the seal", async () => {
 
 it("refuses a payload with a single byte changed", async () => {
   const keys = await testKeys("patient-1");
-  const sealed = await seal(fakeOp("op-1", "patient-1"), keys, 1);
+  const sealed = await seal(fakeOp("op-1", "patient-1"), keys, 1, "content");
   const flipped = { ...sealed, payload: flipOneByte(sealed.payload) };
 
   await expect(open(flipped, keys)).rejects.toThrow();
@@ -115,7 +118,7 @@ it("refuses a payload with a single byte changed", async () => {
 
 it("reports the scope when the content key is gone, instead of failing as corruption", async () => {
   const keys = await testKeys("patient-1");
-  const sealed = await seal(fakeOp("op-1", "patient-1"), keys, 1);
+  const sealed = await seal(fakeOp("op-1", "patient-1"), keys, 1, "content");
 
   const withoutContent: Keys = { workspace: keys.workspace, content: () => undefined };
   const opened = await open(sealed, withoutContent);
@@ -123,12 +126,18 @@ it("reports the scope when the content key is gone, instead of failing as corrup
   expect(opened).toEqual({ ok: false, scope: "patient-1", reason: "no-content-key" });
 });
 
-it("seals a workspace-scoped operation under the workspace key, never a content key", async () => {
-  const op = fakeOp("op-1", WORKSPACE_SCOPE);
-  // No content key exists for any scope — a key-distribution op must still open.
+it("the caller's choice of sealedWith is what makes a key-distribution operation openable", async () => {
+  // Scoped to the patient whose key it carries — same as any other op for that
+  // patient. No content key exists for that scope yet: it's the thing being distributed.
+  const op = fakeOp("op-1", "patient-1");
   const keys: Keys = { workspace: await generateKey(), content: () => undefined };
 
-  const opened = await open(await seal(op, keys, 1), keys);
+  // Sealing it under the content key would be unopenable: that key doesn't exist
+  // until this very operation delivers it. Fail loudly instead of producing it.
+  await expect(seal(op, keys, 1, "content")).rejects.toThrow();
+
+  // Sealed under the workspace key instead, it round-trips normally.
+  const opened = await open(await seal(op, keys, 1, "workspace"), keys);
   expect(opened.ok && opened.op).toEqual(op);
 });
 
@@ -136,7 +145,7 @@ it("round-trips any operation", async () => {
   await fc.assert(
     fc.asyncProperty(arbitraryOp(), async (op) => {
       const keys = await testKeys(op.scope);
-      const opened = await open(await seal(op, keys, 1), keys);
+      const opened = await open(await seal(op, keys, 1, "content"), keys);
       expect(opened.ok && opened.op).toEqual(op);
     }),
     { numRuns: 200 },

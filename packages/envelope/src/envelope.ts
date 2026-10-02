@@ -16,16 +16,16 @@ type Envelope = {
   readonly inner: string;
 };
 
-// Mirrors `WORKSPACE` in packages/engine/src/ids.ts. Kept as a literal, not an
-// import, so this package stays free of a runtime dependency on the engine.
-const WORKSPACE_SCOPE = "__workspace__";
-
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export async function seal(op: Op, keys: Keys, epoch: number): Promise<Sealed> {
+export async function seal(
+  op: Op,
+  keys: Keys,
+  epoch: number,
+  sealedWith: SealedWith,
+): Promise<Sealed> {
   const scope = op.scope;
-  const sealedWith: SealedWith = scope === WORKSPACE_SCOPE ? "workspace" : "content";
   const innerKey = sealedWith === "workspace" ? keys.workspace : keys.content(scope);
   if (innerKey === undefined) {
     throw new Error(`no content key for scope "${scope}"`);
