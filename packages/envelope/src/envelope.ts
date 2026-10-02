@@ -1,5 +1,5 @@
 import type { Op } from "@multi-class-crdt/engine";
-import { type Keys, openBytes, sealBytes } from "./keys.js";
+import { encoder, type Keys, openBytes, sealBytes } from "./keys.js";
 
 export type Sealed = { readonly opId: string; readonly payload: string };
 
@@ -16,7 +16,6 @@ type Envelope = {
   readonly inner: string;
 };
 
-const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export async function seal(
@@ -33,12 +32,18 @@ export async function seal(
   const inner = await sealBytes(encoder.encode(JSON.stringify(op)), innerKey);
 
   const envelope: Envelope = { scope, epoch, sealedWith, inner };
-  const payload = await sealBytes(encoder.encode(JSON.stringify(envelope)), keys.workspace);
+  // opId travels in the clear beside payload (apps/mediador dedupes on it), so it's bound
+  // here as authenticated data: relabelling it on a stored row invalidates the outer seal.
+  const payload = await sealBytes(
+    encoder.encode(JSON.stringify(envelope)),
+    keys.workspace,
+    encoder.encode(op.id),
+  );
   return { opId: op.id, payload };
 }
 
 export async function open(sealed: Sealed, keys: Keys): Promise<Opened> {
-  const outerBytes = await openBytes(sealed.payload, keys.workspace);
+  const outerBytes = await openBytes(sealed.payload, keys.workspace, encoder.encode(sealed.opId));
   const envelope = JSON.parse(decoder.decode(outerBytes)) as Envelope;
 
   const innerKey =

@@ -1,5 +1,10 @@
+import { pbkdf2Sync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { generateKey, keyFromPhrase, openBytes, sealBytes, unwrapKey, wrapKey } from "./keys.js";
+
+// Fast, test-only cost — keyFromPhrase takes the real one as a parameter now, so the
+// production value (apps/replica/src/auth/vault.ts) never has to live in this package.
+const TEST_ITERATIONS = 10;
 
 describe("generateKey", () => {
   it("produces a key usable for sealing and opening", async () => {
@@ -7,6 +12,11 @@ describe("generateKey", () => {
     const sealed = await sealBytes(new TextEncoder().encode("hello"), key);
     const opened = await openBytes(sealed, key);
     expect(new TextDecoder().decode(opened)).toBe("hello");
+  });
+
+  it("mints a 256-bit AES-GCM key", async () => {
+    const key = await generateKey();
+    expect(key.algorithm).toEqual({ name: "AES-GCM", length: 256 });
   });
 });
 
@@ -35,8 +45,8 @@ describe("wrapKey / unwrapKey", () => {
 
 describe("keyFromPhrase", () => {
   it("derives the same key from the same phrase and salt", async () => {
-    const a = await keyFromPhrase("palavra-secreta", "sal-1");
-    const b = await keyFromPhrase("palavra-secreta", "sal-1");
+    const a = await keyFromPhrase("palavra-secreta", "sal-1", TEST_ITERATIONS);
+    const b = await keyFromPhrase("palavra-secreta", "sal-1", TEST_ITERATIONS);
 
     const sealed = await sealBytes(new TextEncoder().encode("ping"), a);
     const opened = await openBytes(sealed, b);
@@ -44,18 +54,41 @@ describe("keyFromPhrase", () => {
   });
 
   it("derives a different key for a different phrase", async () => {
-    const a = await keyFromPhrase("palavra-secreta", "sal-1");
-    const b = await keyFromPhrase("outra-palavra", "sal-1");
+    const a = await keyFromPhrase("palavra-secreta", "sal-1", TEST_ITERATIONS);
+    const b = await keyFromPhrase("outra-palavra", "sal-1", TEST_ITERATIONS);
 
     const sealed = await sealBytes(new TextEncoder().encode("ping"), a);
     await expect(openBytes(sealed, b)).rejects.toThrow();
   });
 
   it("derives a different key for a different salt", async () => {
-    const a = await keyFromPhrase("palavra-secreta", "sal-1");
-    const b = await keyFromPhrase("palavra-secreta", "sal-2");
+    const a = await keyFromPhrase("palavra-secreta", "sal-1", TEST_ITERATIONS);
+    const b = await keyFromPhrase("palavra-secreta", "sal-2", TEST_ITERATIONS);
 
     const sealed = await sealBytes(new TextEncoder().encode("ping"), a);
     await expect(openBytes(sealed, b)).rejects.toThrow();
+  });
+
+  it("derives a different key for a different iteration count", async () => {
+    const a = await keyFromPhrase("palavra-secreta", "sal-1", TEST_ITERATIONS);
+    const b = await keyFromPhrase("palavra-secreta", "sal-1", TEST_ITERATIONS + 1);
+
+    const sealed = await sealBytes(new TextEncoder().encode("ping"), a);
+    await expect(openBytes(sealed, b)).rejects.toThrow();
+  });
+
+  it("derives a 256-bit AES-GCM key", async () => {
+    const key = await keyFromPhrase("palavra-secreta", "sal-1", TEST_ITERATIONS);
+    expect(key.algorithm).toEqual({ name: "AES-GCM", length: 256 });
+  });
+
+  // An independent oracle (Node's own pbkdf2, not Web Crypto) catches a silent hash, iteration
+  // or key-length downgrade that two calls to the same (changed) keyFromPhrase would agree on.
+  it("derives bytes matching an independent PBKDF2-SHA256 computation", async () => {
+    const key = await keyFromPhrase("palavra-secreta", "sal-1", TEST_ITERATIONS);
+    const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key));
+
+    const expected = pbkdf2Sync("palavra-secreta", "sal-1", TEST_ITERATIONS, 32, "sha256");
+    expect(raw).toEqual(new Uint8Array(expected));
   });
 });
