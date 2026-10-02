@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Vault } from "../../auth/vault.js";
 import { EngineTestProvider } from "../../engine-context.js";
+import { commitWithKeys, cryptoDeps } from "../../keys/workspace-keys.js";
 import { deleteCursorDatabase } from "../../storage/cursors.js";
 import { SyncProvider, type SyncState, SyncTestProvider } from "../../sync-context.js";
 import { SyncStatus } from "./SyncStatus.js";
@@ -254,10 +255,11 @@ describe("SyncStatus", () => {
 
 // Mounts the real database — an exempted case in .dependency-cruiser.cjs.
 describe("SyncStatus, wired to a real provider", () => {
+  const WORKSPACE_KEY = btoa("w".repeat(32));
   const VAULT: Vault = {
     actorId: "ana",
     actorName: "Ana",
-    workspaceKey: "chave-fake",
+    workspaceKey: WORKSPACE_KEY,
     epoch: 0,
     mediadorToken: "tok-123",
   };
@@ -309,7 +311,7 @@ describe("SyncStatus, wired to a real provider", () => {
       actor: "ana" as never,
       replica: "aparelho-1" as never,
     });
-    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    await commitWithKeys(e, WORKSPACE_KEY, createPatient("p1", { name: "Ana Beatriz" }));
 
     // A fresh Response per call — fetch() can't reuse an already-read body.
     const fetchMock = vi
@@ -329,7 +331,7 @@ describe("SyncStatus, wired to a real provider", () => {
 
     await screen.findByText("Nada aguardando envio.");
     const syncButton = await screen.findByRole("button", { name: "Sincronizar agora" });
-    await e.record.commit(createPatient("p1", { name: "Ana Carolina" }));
+    await commitWithKeys(e, WORKSPACE_KEY, createPatient("p1", { name: "Ana Carolina" }));
     fetchMock.mockClear();
 
     await userEvent.click(syncButton);
@@ -350,7 +352,7 @@ describe("SyncStatus, wired to a real provider", () => {
       actor: "ana" as never,
       replica: "aparelho-1" as never,
     });
-    await a.record.commit(createPatient("p1", { name: "Ana" }));
+    await commitWithKeys(a, WORKSPACE_KEY, createPatient("p1", { name: "Ana" }));
 
     const b = await createEngine({
       store: memoryStore(),
@@ -358,14 +360,18 @@ describe("SyncStatus, wired to a real provider", () => {
       actor: "bruna" as never,
       replica: "aparelho-2" as never,
     });
-    await b.record.commit(createPatient("p1", { name: "Beatriz" }));
-    const [bOp] = b.replication.export({});
+    await commitWithKeys(b, WORKSPACE_KEY, createPatient("p1", { name: "Beatriz" }));
+    // Sealed for real, key row first — the same order a pull delivers them in.
+    const { seal: sealForB } = cryptoDeps(b.replication, WORKSPACE_KEY, 0);
+    const bRows = await Promise.all(
+      b.replication.export({}).map(async (op, i) => ({ mark: i + 1, payload: await sealForB(op) })),
+    );
 
     let getCalls = 0;
     const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
       if (init?.method === "POST") return Promise.resolve(new Response("ok", { status: 200 }));
       getCalls += 1;
-      const rows = getCalls === 1 ? [{ mark: 1, payload: JSON.stringify(bOp) }] : [];
+      const rows = getCalls === 1 ? bRows : [];
       return Promise.resolve(new Response(JSON.stringify(rows), { status: 200 }));
     });
     vi.stubGlobal("fetch", fetchMock);

@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { Vault } from "./auth/vault.js";
 import { thisReplicaId } from "./identity.js";
+import { commitWithKeys } from "./keys/workspace-keys.js";
 import { dexieStore } from "./storage/dexie.js";
 
 const Ctx = createContext<Engine | undefined>(undefined);
@@ -26,16 +27,21 @@ export function EngineProvider({ vault, children }: { vault: Vault; children: Re
       actor: vault.actorId as never,
       replica: thisReplicaId(),
     }).then(async (e) => {
+      // Mints a patient's content key at commit, never at publish — see keys/workspace-keys.ts.
+      const wrapped: Engine = {
+        ...e,
+        record: { ...e.record, commit: (drafts) => commitWithKeys(e, vault.workspaceKey, drafts) },
+      };
       // First access for this actor id: the vault knows the name, the log doesn't yet.
-      if (!e.record.select(actorNames()).get().has(vault.actorId)) {
-        await e.record.commit(registerActor(vault.actorId, vault.actorName));
+      if (!wrapped.record.select(actorNames()).get().has(vault.actorId)) {
+        await wrapped.record.commit(registerActor(vault.actorId, vault.actorName));
       }
-      if (alive) setEngine(e);
+      if (alive) setEngine(wrapped);
     });
     return () => {
       alive = false;
     };
-  }, [vault.actorId, vault.actorName]);
+  }, [vault.actorId, vault.actorName, vault.workspaceKey]);
 
   if (!engine) return <p className="p-6 text-text-muted">Abrindo registro...</p>;
   return <Ctx.Provider value={engine}>{children}</Ctx.Provider>;

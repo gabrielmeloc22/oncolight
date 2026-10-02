@@ -54,6 +54,9 @@ importers:
       '@multi-class-crdt/engine':
         specifier: workspace:*
         version: link:../../packages/engine
+      '@multi-class-crdt/envelope':
+        specifier: workspace:*
+        version: link:../../packages/envelope
       '@multi-class-crdt/exchange':
         specifier: workspace:*
         version: link:../../packages/exchange

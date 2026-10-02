@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@multi-class-crdt/engine": "workspace:*",
+    "@multi-class-crdt/envelope": "workspace:*",
     "@multi-class-crdt/exchange": "workspace:*",
     "@multi-class-crdt/schema-oncolight": "workspace:*",
     "@radix-ui/react-accordion": "^1.2.20",

@@ -1,4 +1,4 @@
-import { EMPTY_VV, type Op } from "@multi-class-crdt/engine";
+import { EMPTY_VV } from "@multi-class-crdt/engine";
 import {
   createExchange,
   type Divergence,
@@ -20,26 +20,11 @@ import {
 } from "react";
 import type { Vault } from "./auth/vault.js";
 import { useReplication } from "./engine-context.js";
+import { cryptoDeps } from "./keys/workspace-keys.js";
 import { dexieCursorStore } from "./storage/cursors.js";
 
 function mediadorBaseUrl(): string {
   return import.meta.env.VITE_MEDIADOR_URL ?? window.location.origin;
-}
-
-// Unencrypted stopgap until the composition root closes seal/open over real key material.
-// Name is deliberately alarming: if this ships, clinical data crosses the wire readable.
-async function temporaryPlaintextSeal(op: Op): Promise<string> {
-  return JSON.stringify(op);
-}
-
-async function temporaryPlaintextOpen(
-  payload: string,
-): Promise<Op | { readonly unreadable: true }> {
-  try {
-    return JSON.parse(payload) as Op;
-  } catch {
-    return { unreadable: true };
-  }
 }
 
 const SYNC_INTERVAL_MS = 5 * 60 * 1000;
@@ -115,11 +100,10 @@ export function SyncProvider({
       cursors,
       token,
       baseUrl: mediadorBaseUrl(),
-      seal: temporaryPlaintextSeal,
-      open: temporaryPlaintextOpen,
+      ...cryptoDeps(replication, vault.workspaceKey, vault.epoch),
     };
     return { exchange: createExchange(deps), cursors };
-  }, [replication, token]);
+  }, [replication, token, vault.workspaceKey, vault.epoch]);
 
   // Starts at EMPTY_VV so pendingToPublish over-counts rather than risking a false "everything sent".
   const [lastPublishedVV, setLastPublishedVV] = useState<VersionVector>(EMPTY_VV);

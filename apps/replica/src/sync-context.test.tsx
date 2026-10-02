@@ -4,6 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Vault } from "./auth/vault.js";
 import { EngineTestProvider } from "./engine-context.js";
+import { commitWithKeys } from "./keys/workspace-keys.js";
 import { deleteCursorDatabase, dexieCursorStore } from "./storage/cursors.js";
 import {
   isActionableDivergence,
@@ -19,19 +20,27 @@ vi.mock("./storage/cursors.js", async (importOriginal) => {
 
 type Engine = Awaited<ReturnType<typeof createEngine>>;
 
-function engine() {
-  return createEngine({
+const WORKSPACE_KEY = btoa("w".repeat(32));
+
+// Mirrors what engine-context.tsx wraps commit with, so a committed patient
+// always carries the content key its own sealing later needs.
+async function engine(): Promise<Engine> {
+  const e = await createEngine({
     store: memoryStore(),
     schema: schemaOncoLight,
     actor: "ana" as never,
     replica: "aparelho-1" as never,
   });
+  return {
+    ...e,
+    record: { ...e.record, commit: (drafts) => commitWithKeys(e, WORKSPACE_KEY, drafts) },
+  };
 }
 
 const VAULT: Vault = {
   actorId: "ana",
   actorName: "Ana",
-  workspaceKey: "chave-fake",
+  workspaceKey: WORKSPACE_KEY,
   epoch: 0,
 };
 
@@ -89,7 +98,8 @@ describe("sync-context", () => {
       wrapper: withProviders(e, VAULT),
     });
 
-    expect(result.current).toEqual({ status: "not-registered", pendingToPublish: 1 });
+    // 2, not 1: minting the patient's content key is part of that same commit.
+    expect(result.current).toEqual({ status: "not-registered", pendingToPublish: 2 });
   });
 
   it("never calls fetch automatically without a token, not even on focus or online", async () => {
@@ -221,7 +231,7 @@ describe("sync-context", () => {
     await settle(result);
     if (result.current.status !== "ready") throw new Error("unreachable");
 
-    expect(result.current.pendingToPublish).toBe(1);
+    expect(result.current.pendingToPublish).toBe(2);
     expect(result.current.lastError).toBe(
       "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.",
     );
@@ -352,7 +362,8 @@ describe("sync-context", () => {
       await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
     });
 
-    expect(result.current.pendingToPublish).toBe(1);
+    // 2: the clinical write and the content key it needed, minted in the same commit.
+    expect(result.current.pendingToPublish).toBe(2);
   });
 
   it("updates divergences the moment the log changes, without depending on the last pull's delta", async () => {
@@ -608,7 +619,8 @@ describe("sync-context", () => {
     expect(publishCalls).toHaveLength(1);
     const [, publishInit] = publishCalls[0] as [string, RequestInit];
     const sent = JSON.parse(publishInit.body as string) as { opId: string }[];
-    expect(sent).toHaveLength(1);
+    // 2: the clinical write and the content key minted alongside it.
+    expect(sent).toHaveLength(2);
 
     await waitFor(() => {
       const pullCalls = fetchMock.mock.calls.filter(
