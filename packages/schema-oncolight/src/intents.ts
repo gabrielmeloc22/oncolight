@@ -58,6 +58,12 @@ export function retractDeath(id: string, reason: string, deathOpIds: readonly Op
   return deathOpIds.map((opId) => amend(ref(id), id, opId, { retracts: { reason: trimmed } }));
 }
 
+// Scoped to the patient, not a reserved scope, so it lands in the same index
+// bucket as the rest of that patient's log.
+export function distributeKey(patientId: string, wrapped: string): OpDraft[] {
+  return [event({ kind: "patientKey", id: patientId }, patientId, { wrapped })];
+}
+
 export type SessionDraft = {
   readonly header: SessionPayload;
   readonly oag: OagPayload;

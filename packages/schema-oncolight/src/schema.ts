@@ -45,6 +45,9 @@ export const schemaOncoLight: Schema = {
     application: { fields: {} },
     exam: { fields: {} },
     photo: { fields: {} },
+    // Carries a patient's wrapped content key through the log; not clinical data,
+    // so no clinical projection may read it.
+    patientKey: { fields: {} },
     actor: { fields: { name: A, email: A, role: A } },
   },
 };

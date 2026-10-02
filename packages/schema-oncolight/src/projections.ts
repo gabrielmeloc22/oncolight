@@ -446,8 +446,9 @@ export function patientAudit(patientId: string): Projection<AuditEntry[]> {
     scope: patientId,
     fold(ops) {
       const retracted = retractedIds(ops);
+      // The wrapped content key is replication plumbing, not part of the clinical trail.
       return ops
-        .filter((op) => op.scope === patientId)
+        .filter((op) => op.scope === patientId && op.entity.kind !== "patientKey")
         .map(
           (op): AuditEntry => ({
             opId: op.id,

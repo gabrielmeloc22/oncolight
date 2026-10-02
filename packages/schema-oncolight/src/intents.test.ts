@@ -1,24 +1,44 @@
 import {
   type AmendmentDraft,
+  createEngine,
   type EventDraft,
+  memoryStore,
   newOpId,
   type OpDraft,
   type OpId,
+  type Projection,
 } from "@multi-class-crdt/engine";
 import { describe, expect, it } from "vitest";
 import { type GeneralSignsPayload, UNANSWERED } from "./entities.js";
 import {
   amendSession,
   blankSessionDraft,
+  createPatient,
+  distributeKey,
   draftFromSession,
   recordSession,
   retractDeath,
   type SessionDraft,
 } from "./intents.js";
-import type { SessionDetail } from "./projections.js";
+import { patientAudit, patientList, type SessionDetail } from "./projections.js";
+import { schemaOncoLight } from "./schema.js";
 
 function eventsOfKind(ops: readonly OpDraft[], kind: string): EventDraft[] {
   return ops.filter((o): o is EventDraft => o.type === "event" && o.entity.kind === kind);
+}
+
+// Commits drafts into a fresh engine and exposes a synchronous `project` —
+// tests read projections without juggling `record.select(...).get()`.
+async function engineWith(drafts: readonly OpDraft[]) {
+  const e = await createEngine({
+    store: memoryStore(),
+    schema: schemaOncoLight,
+    actor: "ana" as never,
+    replica: "a" as never,
+    now: () => 1_000,
+  });
+  await e.record.commit(drafts);
+  return { project: <T>(p: Projection<T>) => e.record.select(p).get() };
 }
 
 describe("recordSession", () => {
@@ -283,5 +303,26 @@ describe("retractDeath", () => {
 
   it("emits nothing when there is no standing death operation to retract", () => {
     expect(retractDeath("p1", "Registro equivocado.", [])).toEqual([]);
+  });
+});
+
+describe("distributeKey", () => {
+  it("publishes the wrapped content key as one event on the patient's scope", () => {
+    const [op] = distributeKey("patient-1", "d3JhcHBlZA==");
+    if (!op) throw new Error("expected distributeKey to produce an operation");
+
+    expect(op.type).toBe("event");
+    expect(op.entity.kind).toBe("patientKey");
+    expect(op.scope).toBe("patient-1");
+    if (op.type !== "event") throw new Error("expected an event draft");
+    expect(op.payload).toEqual({ wrapped: "d3JhcHBlZA==" });
+  });
+
+  it("stays invisible to every clinical projection", async () => {
+    const ops = [...createPatient("p1", { name: "Teste" }), ...distributeKey("p1", "k")];
+    const engine = await engineWith(ops);
+
+    expect(engine.project(patientList)).toHaveLength(1);
+    expect(engine.project(patientAudit("p1"))).toHaveLength(1); // só o atributo de nome
   });
 });
