@@ -5,6 +5,7 @@ import { EngineProvider } from "../engine-context.js";
 import { SyncProvider } from "../sync-context.js";
 import { Shell } from "./Shell.js";
 import { About } from "./screens/About.js";
+import { AddDevice } from "./screens/AddDevice.js";
 import { Article } from "./screens/Article.js";
 import { Attachments } from "./screens/Attachments.js";
 import { DevSeed } from "./screens/DevSeed.js";
@@ -42,6 +43,7 @@ export function App() {
               <Route path="attachments" element={<Attachments />} />
               <Route path="sync" element={<SyncStatus />} />
               <Route path="sync/divergences" element={<DivergenceReview />} />
+              <Route path="devices/add" element={<AddDevice vault={vault} />} />
               <Route path="about" element={<About />} />
               {/* Development-only — never reachable in a production build. */}
               {import.meta.env.DEV && <Route path="dev/seed" element={<DevSeed />} />}

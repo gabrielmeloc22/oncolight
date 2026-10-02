@@ -76,6 +76,13 @@ describe("SyncStatus", () => {
     expect(link.getAttribute("href")).toBe("/sync/divergences");
   });
 
+  it("links to the admission screen for adding another device", () => {
+    mount(ready());
+
+    const link = screen.getByRole("link", { name: "Adicionar aparelho" });
+    expect(link.getAttribute("href")).toBe("/devices/add");
+  });
+
   it("shows how many pulled rows could not be read, as its own count", () => {
     mount(ready({ unreadable: 2 }));
 
@@ -244,11 +251,12 @@ describe("SyncStatus", () => {
       expect(screen.getByText("1 divergência aguardando revisão humana.")).toBeDefined();
     });
 
-    it("the three section headings", () => {
+    it("the section headings", () => {
       mount(ready());
       expect(screen.getByRole("heading", { name: "Aguardando envio" })).toBeDefined();
       expect(screen.getByRole("heading", { name: "Aguardando recebimento" })).toBeDefined();
       expect(screen.getByRole("heading", { name: "Divergências" })).toBeDefined();
+      expect(screen.getByRole("heading", { name: "Aparelhos" })).toBeDefined();
     });
   });
 });

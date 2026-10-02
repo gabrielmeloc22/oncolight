@@ -68,6 +68,16 @@ describe("App routing", () => {
     expect(screen.queryByText(/^Olá,/)).toBeNull();
   });
 
+  // No mediadorToken on this vault, so the grant request fails fast — the heading
+  // still proves the route reaches AddDevice and not the catch-all.
+  it("routes /devices/add to the AddDevice screen, not the catch-all", async () => {
+    window.history.pushState({}, "", "/devices/add");
+    await loginAndWaitForApp();
+
+    expect(await screen.findByRole("heading", { name: "Adicionar aparelho" })).toBeDefined();
+    expect(screen.queryByText(/^Olá,/)).toBeNull();
+  });
+
   // An installed PWA has no back button, so every screen needs an explicit way back to Home.
   describe("returning to Home", () => {
     it("reaches Home from the patient tab, from anywhere in the app", async () => {

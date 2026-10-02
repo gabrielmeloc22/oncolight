@@ -125,6 +125,16 @@ function Ready({ state }: { readonly state: Extract<SyncState, { status: "ready"
           <h2 className="mb-1 text-sm text-text-muted">Operações ilegíveis</h2>
           <p className="text-sm text-text">{unreadableLabel(unreadable)}</p>
         </section>
+
+        <section className="rounded-card border border-border bg-surface p-4">
+          <h2 className="mb-1 text-sm text-text-muted">Aparelhos</h2>
+          <p className="text-sm text-text">
+            Admita outro aparelho mostrando um código e dizendo uma frase em voz alta.
+          </p>
+          <Link to="/devices/add" className="mt-2 inline-block text-sm text-brand-600">
+            Adicionar aparelho
+          </Link>
+        </section>
       </div>
     </>
   );
