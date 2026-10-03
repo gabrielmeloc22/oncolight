@@ -41,6 +41,7 @@ async function decodedQrSvg(): Promise<string> {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("AddDevice", () => {
@@ -69,6 +70,28 @@ describe("AddDevice", () => {
 
     const svg = await decodedQrSvg();
     expect(svg).toContain("<svg");
+
+    expect(
+      screen.getByText("Este código vale por 10 minutos e só pode ser usado uma vez."),
+    ).toBeDefined();
+  });
+
+  it("shows a loading message before the grant arrives", () => {
+    stubGrant();
+    mount(testVault());
+
+    expect(screen.getByText("Preparando o código de admissão...")).toBeDefined();
+  });
+
+  it("requests the grant at the configured mediador, not just the page's own origin", async () => {
+    vi.stubEnv("VITE_MEDIADOR_URL", "https://mediador-configurado.example");
+    const fetchMock = stubGrant();
+    mount(testVault());
+
+    await screen.findByAltText("Código QR de admissão");
+
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://mediador-configurado.example/admissions");
   });
 
   it("explains failure instead of leaving the screen stuck loading", async () => {
@@ -101,9 +124,7 @@ describe("AddDevice", () => {
   });
 
   it("never leaks the workspace key into the rendered code", async () => {
-    // A QR's rendered SVG is module coordinates, not text — checking that string for the
-    // key would pass even if the key were encoded in the clear. Spying on what is actually
-    // handed to the encoder is the assertion that distinguishes "encoded" from "encrypted".
+    // The rendered SVG is module coordinates, not text — spying on the encoder's actual input is what proves it.
     const encodeSpy = vi.spyOn(QRCode, "toString");
     stubGrant();
     const vault = testVault();

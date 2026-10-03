@@ -1,5 +1,6 @@
 import { keyFromPhrase, wrapKey } from "@multi-class-crdt/envelope";
 import { DEFAULT_ITERATIONS, type Vault } from "../auth/vault.js";
+import { mediadorBaseUrl } from "../mediador-url.js";
 import { BIP39_PT } from "./bip39-pt.js";
 import { importWorkspaceKey } from "./workspace-keys.js";
 
@@ -28,11 +29,6 @@ export type AdmissionPayload = {
 function randomSalt(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return btoa(String.fromCharCode(...bytes));
-}
-
-// Mirrors Login.tsx / sync-context.tsx: whoever joins must land on the same mediador this device already uses.
-function mediadorBaseUrl(): string {
-  return import.meta.env.VITE_MEDIADOR_URL ?? window.location.origin;
 }
 
 /**

@@ -21,11 +21,8 @@ import {
 import type { Vault } from "./auth/vault.js";
 import { useReplication } from "./engine-context.js";
 import { cryptoDeps } from "./keys/workspace-keys.js";
+import { mediadorBaseUrl } from "./mediador-url.js";
 import { dexieCursorStore } from "./storage/cursors.js";
-
-function mediadorBaseUrl(): string {
-  return import.meta.env.VITE_MEDIADOR_URL ?? window.location.origin;
-}
 
 const SYNC_INTERVAL_MS = 5 * 60 * 1000;
 

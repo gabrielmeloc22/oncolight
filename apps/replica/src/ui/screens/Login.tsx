@@ -12,6 +12,7 @@ import {
   type Vault,
 } from "../../auth/vault.js";
 import { thisReplicaId } from "../../identity.js";
+import { mediadorBaseUrl } from "../../mediador-url.js";
 import { Logo } from "../Logo.js";
 
 const INSECURE_ORIGIN =
@@ -22,11 +23,6 @@ const CLOSED_WORKSPACE =
   "Este aparelho precisa ser admitido a partir de outro aparelho já autorizado. Peça a quem administra o OncoLight na sua equipe.";
 
 const REGISTRATION_FAILED = "Não foi possível concluir. Tente novamente.";
-
-/** No same-origin fallback: mirrors sync-context.tsx's resolution, since bootstrap and later sync must reach the same mediador. */
-function mediadorBaseUrl(): string {
-  return import.meta.env.VITE_MEDIADOR_URL ?? window.location.origin;
-}
 
 // crypto.subtle needs a secure context — getRandomValues still works over plain http, but every key operation throws; checked up front instead of failing mid-enrolment.
 function cryptoAvailable(): boolean {

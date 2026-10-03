@@ -80,9 +80,7 @@ describe("buildAdmission", () => {
   });
 
   it("points the new device at the same mediador this one already uses", async () => {
-    // jsdom's default window.location.origin happens to equal .env's VITE_MEDIADOR_URL, so
-    // asserting against that default would pass even if the env var were never read. Stubbing
-    // it to something else is what actually tells the two sources apart.
+    // Distinct from jsdom's default origin, or a dropped env read would go unnoticed.
     vi.stubEnv("VITE_MEDIADOR_URL", "https://mediador-configurado.example");
     const vault = await testVault();
 

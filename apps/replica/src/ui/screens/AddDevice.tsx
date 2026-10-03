@@ -2,6 +2,7 @@ import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import type { Vault } from "../../auth/vault.js";
 import { type AdmissionPayload, buildAdmission } from "../../keys/phrase.js";
+import { mediadorBaseUrl } from "../../mediador-url.js";
 import { BackLink } from "../BackLink.js";
 
 // pt-BR text below is diacritic-sensitive; tests pin it verbatim.
@@ -20,11 +21,6 @@ type State =
   | { readonly status: "loading" }
   | { readonly status: "error" }
   | { readonly status: "ready"; readonly phrase: string; readonly qrSrc: string };
-
-// Mirrors Login.tsx / sync-context.tsx / keys/phrase.ts: this request must land on the same mediador.
-function mediadorBaseUrl(): string {
-  return import.meta.env.VITE_MEDIADOR_URL ?? window.location.origin;
-}
 
 async function requestGrant(baseUrl: string, token: string): Promise<string | undefined> {
   try {
