@@ -133,6 +133,21 @@ describe("sync-context", () => {
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer tok-123");
   });
 
+  it("syncs at the mediador this device joined by code at, not this build's own configured one", async () => {
+    const e = await engine();
+    const fetchMock = stubFetchOk();
+    const vault = {
+      ...readyState(VAULT),
+      mediadorUrl: "https://mediador-de-outro-aparelho.example",
+    };
+
+    renderHook(() => useSyncState(), { wrapper: withProviders(e, vault) });
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://mediador-de-outro-aparelho.example/log?since=0");
+  });
+
   it("seals the wire for real: a recognisable name never appears, and a different workspace key cannot open any row", async () => {
     const e = await engine();
     // Long and specific: a short id like "p1" can appear in random ciphertext by pure chance.

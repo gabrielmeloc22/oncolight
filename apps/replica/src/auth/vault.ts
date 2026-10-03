@@ -6,6 +6,8 @@ export type Vault = {
   readonly epoch: number;
   /** Bearer token for the mediador; absent means not registered, not an exchange with an undefined token. */
   readonly mediadorToken?: string;
+  /** Set when this device joined by code, at a mediador its own build config might not name. Absent means "use this build's own mediadorBaseUrl()". */
+  readonly mediadorUrl?: string;
 };
 
 export type SealedVault = {

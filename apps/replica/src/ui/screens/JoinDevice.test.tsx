@@ -24,21 +24,23 @@ function stubCrypto(subtle: unknown): void {
   vi.stubGlobal("crypto", { getRandomValues: real.getRandomValues.bind(real), subtle });
 }
 
-/** Captures the `onDecode` callback `JoinDevice` wires up, so a test can simulate a successful read. */
-function stubScanner(): { scan: (payload: AdmissionPayload) => void } {
-  let captured: ((text: string) => void) | undefined;
+/** Captures the `onDecode` callback `JoinDevice` wires up, so a test can simulate a camera read. */
+function stubScanner(): {
+  scan: (payload: AdmissionPayload) => boolean;
+  scanRaw: (text: string) => boolean;
+} {
+  let captured: ((text: string) => boolean) | undefined;
   (startQrScan as unknown as ReturnType<typeof vi.fn>).mockImplementation(
-    (_video: HTMLVideoElement, onDecode: (text: string) => void) => {
+    (_video: HTMLVideoElement, onDecode: (text: string) => boolean) => {
       captured = onDecode;
       return () => {};
     },
   );
-  return {
-    scan(payload) {
-      if (!captured) throw new Error("test: the scanner was never started");
-      captured(JSON.stringify(payload));
-    },
-  };
+  function scanRaw(text: string): boolean {
+    if (!captured) throw new Error("test: the scanner was never started");
+    return captured(text);
+  }
+  return { scan: (payload) => scanRaw(JSON.stringify(payload)), scanRaw };
 }
 
 /** The real admission payload shape: a key wrapped under a phrase-derived key, never in the clear. */
@@ -92,12 +94,17 @@ async function sealedActorRow(
 }
 
 function stubMediador(
-  opts: { readonly registerOk?: boolean; readonly serverLog?: readonly LogRow[] } = {},
+  opts: {
+    readonly registerOk?: boolean;
+    readonly networkFailure?: boolean;
+    readonly serverLog?: readonly LogRow[];
+  } = {},
 ): ReturnType<typeof vi.fn> {
-  const { registerOk = true, serverLog = [] } = opts;
+  const { registerOk = true, networkFailure = false, serverLog = [] } = opts;
   let logCalls = 0;
   const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
     if (init?.method === "POST" && url.includes("/replicas")) {
+      if (networkFailure) return Promise.reject(new Error("offline"));
       if (!registerOk) {
         return Promise.resolve(new Response(JSON.stringify({ error: "denied" }), { status: 403 }));
       }
@@ -118,7 +125,7 @@ function stubMediador(
 }
 
 async function scanAndTypePhrase(
-  scan: (payload: AdmissionPayload) => void,
+  scan: (payload: AdmissionPayload) => boolean,
   payload: AdmissionPayload,
   phrase: string,
 ): Promise<void> {
@@ -165,6 +172,36 @@ describe("JoinDevice", () => {
     expect(button.disabled).toBe(true);
   }, 15_000);
 
+  it("tells the person how to scan before anything has been read", () => {
+    stubScanner();
+    render(<JoinDevice onLogin={vi.fn()} onBack={vi.fn()} />);
+
+    expect(
+      screen.getByText(
+        "Aponte a câmera para o código mostrado no aparelho que já está cadastrado.",
+      ),
+    ).toBeDefined();
+  });
+
+  it("keeps scanning, with a warning, after a code that is not an invitation", async () => {
+    const { payload, phrase } = await buildPayload();
+    const { scan, scanRaw } = stubScanner();
+    render(<JoinDevice onLogin={vi.fn()} onBack={vi.fn()} />);
+
+    // An unrelated QR in the ward — an asset tag, a poster — not the admitting device's code.
+    expect(scanRaw("https://fabricante.example/equipamento/numero-de-serie-12345")).toBe(false);
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Este código não é um código de admissão do OncoLight. Peça o código ao aparelho já cadastrado.",
+    );
+    // Still on the scanning step: the form (and the phrase field) never appeared.
+    expect(screen.queryByLabelText("Frase dita em voz alta")).toBeNull();
+
+    // The decoder kept running, so the real admission code still gets through.
+    expect(scan(payload)).toBe(true);
+    await userEvent.type(await screen.findByLabelText("Frase dita em voz alta"), phrase);
+  }, 15_000);
+
   it("leaves no half-built vault when the phrase is wrong", async () => {
     const { payload } = await buildPayload();
     const { scan } = stubScanner();
@@ -207,7 +244,7 @@ describe("JoinDevice", () => {
     expect(body.replicaId).toBe(thisReplicaId());
   }, 15_000);
 
-  it("leaves no vault when the grant cannot be redeemed, even with the right phrase", async () => {
+  it("leaves no vault when the grant is already spent, even with the right phrase", async () => {
     const { payload, phrase } = await buildPayload();
     const { scan } = stubScanner();
     stubMediador({ registerOk: false });
@@ -217,7 +254,26 @@ describe("JoinDevice", () => {
     await scanAndTypePhrase(scan, payload, phrase);
     await fillPasswordAndSubmit();
 
-    expect(await screen.findByRole("alert")).toBeDefined();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Este código já foi usado ou expirou. Peça um novo código no aparelho que já está cadastrado.",
+    );
+    expect(hasVault()).toBe(false);
+    expect(onLogin).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it("blames the mediador, not the grant, for a plain network failure", async () => {
+    const { payload, phrase } = await buildPayload();
+    const { scan } = stubScanner();
+    stubMediador({ networkFailure: true });
+    const onLogin = vi.fn();
+    render(<JoinDevice onLogin={onLogin} onBack={vi.fn()} />);
+
+    await scanAndTypePhrase(scan, payload, phrase);
+    await fillPasswordAndSubmit();
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Não foi possível concluir a entrada. Tente novamente.",
+    );
     expect(hasVault()).toBe(false);
     expect(onLogin).not.toHaveBeenCalled();
   }, 15_000);
@@ -237,6 +293,7 @@ describe("JoinDevice", () => {
     await vi.waitFor(() => expect(onLogin).toHaveBeenCalledOnce(), { timeout: 15_000 });
     const vault = onLogin.mock.calls[0]?.[0] as Vault;
     expect(vault.actorId).toBe(payload.actorId);
+    expect(vault.mediadorUrl).toBe(payload.mediadorUrl);
     expect(await ownActorOps()).toBe(0);
   }, 20_000);
 

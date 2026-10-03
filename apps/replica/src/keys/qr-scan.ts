@@ -1,11 +1,16 @@
 import jsQR from "jsqr";
 
 /**
- * Polls the camera through `video` via a hidden canvas, until a frame decodes or
- * the caller stops it. Returns the stop function. No network, no worker: a QR
- * decode is one synchronous call per frame.
+ * Polls the camera through `video` via a hidden canvas until `onDecode` returns
+ * true (its text was accepted) or the caller stops it — a decode that returns
+ * false, an unrelated QR anywhere in the ward, keeps the loop running. Returns
+ * the stop function. No network, no worker: a QR decode is one synchronous
+ * call per frame.
  */
-export function startQrScan(video: HTMLVideoElement, onDecode: (text: string) => void): () => void {
+export function startQrScan(
+  video: HTMLVideoElement,
+  onDecode: (text: string) => boolean,
+): () => void {
   let stream: MediaStream | undefined;
   let frame = 0;
   let stopped = false;
@@ -35,8 +40,7 @@ export function startQrScan(video: HTMLVideoElement, onDecode: (text: string) =>
       context.drawImage(video, 0, 0, canvas.width, canvas.height);
       const image = context.getImageData(0, 0, canvas.width, canvas.height);
       const result = jsQR(image.data, image.width, image.height);
-      if (result) {
-        onDecode(result.data);
+      if (result && onDecode(result.data)) {
         return;
       }
     }

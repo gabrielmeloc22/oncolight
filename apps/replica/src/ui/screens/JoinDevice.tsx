@@ -26,8 +26,14 @@ const INSECURE_ORIGIN =
 const SCAN_INSTRUCTION =
   "Aponte a câmera para o código mostrado no aparelho que já está cadastrado.";
 
+const NOT_AN_INVITATION =
+  "Este código não é um código de admissão do OncoLight. Peça o código ao aparelho já cadastrado.";
+
 const PHRASE_MISMATCH =
   "A frase não confere com o código lido. Confirme a frase com quem está no outro aparelho e tente de novo.";
+
+const GRANT_SPENT =
+  "Este código já foi usado ou expirou. Peça um novo código no aparelho que já está cadastrado.";
 
 const JOIN_FAILED = "Não foi possível concluir a entrada. Tente novamente.";
 
@@ -107,6 +113,7 @@ export function JoinDevice({
   const [visible, setVisible] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [scanWarning, setScanWarning] = useState<string>();
   const ready = cryptoAvailable();
 
   useEffect(() => {
@@ -115,7 +122,12 @@ export function JoinDevice({
     if (!video) return;
     return startQrScan(video, (text) => {
       const payload = parseAdmissionPayload(text);
-      if (payload) setScan({ status: "form", payload });
+      if (!payload) {
+        setScanWarning(NOT_AN_INVITATION);
+        return false;
+      }
+      setScan({ status: "form", payload });
+      return true;
     });
   }, [scan.status]);
 
@@ -152,7 +164,7 @@ export function JoinDevice({
         payload.grant,
       );
       if (!registration.ok) {
-        setError(JOIN_FAILED);
+        setError(registration.reason === "denied" ? GRANT_SPENT : JOIN_FAILED);
         return;
       }
 
@@ -162,6 +174,7 @@ export function JoinDevice({
         workspaceKey: await exportWorkspaceKey(workspaceKey),
         epoch: payload.epoch,
         mediadorToken: registration.token,
+        mediadorUrl: payload.mediadorUrl,
       };
       saveVault(await sealVault(password, vault, DEFAULT_ITERATIONS));
 
@@ -199,6 +212,11 @@ export function JoinDevice({
         {scan.status === "scanning" && (
           <>
             <p className="text-sm text-text-muted">{SCAN_INSTRUCTION}</p>
+            {scanWarning && (
+              <p role="alert" className="text-sm text-status-deceased">
+                {scanWarning}
+              </p>
+            )}
             <video
               ref={videoRef}
               muted

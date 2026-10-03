@@ -96,11 +96,13 @@ export function SyncProvider({
       replication,
       cursors,
       token,
-      baseUrl: mediadorBaseUrl(),
+      // A device that joined by code keeps talking to the mediador it joined at,
+      // not whatever this build happens to be configured with.
+      baseUrl: vault.mediadorUrl ?? mediadorBaseUrl(),
       ...cryptoDeps(replication, vault.workspaceKey, vault.epoch),
     };
     return { exchange: createExchange(deps), cursors };
-  }, [replication, token, vault.workspaceKey, vault.epoch]);
+  }, [replication, token, vault.workspaceKey, vault.epoch, vault.mediadorUrl]);
 
   // Starts at EMPTY_VV so pendingToPublish over-counts rather than risking a false "everything sent".
   const [lastPublishedVV, setLastPublishedVV] = useState<VersionVector>(EMPTY_VV);
