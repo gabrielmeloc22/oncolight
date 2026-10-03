@@ -113,21 +113,24 @@ export function hasVault(): boolean {
 
 export type ReplicaRegistration =
   | { readonly ok: true; readonly token: string }
-  | { readonly ok: false; readonly reason: "closed" | "error" };
+  | { readonly ok: false; readonly reason: "closed" | "denied" | "error" };
 
 // Returns the one-time bearer token — the mediador stores only its SHA-256 digest.
-// 409 ("closed") means a replica is already registered for this workspace.
+// 409 ("closed") means a replica is already registered for this workspace; a grant
+// lifts that limit, and a bad one (used, expired, forged) answers 403 ("denied").
 export async function registerReplica(
   baseUrl: string,
   replicaId: string,
+  grant?: string,
 ): Promise<ReplicaRegistration> {
   try {
     const res = await fetch(`${baseUrl}/replicas`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ replicaId }),
+      body: JSON.stringify(grant ? { replicaId, grant } : { replicaId }),
     });
     if (res.status === 409) return { ok: false, reason: "closed" };
+    if (res.status === 403) return { ok: false, reason: "denied" };
     if (!res.ok) return { ok: false, reason: "error" };
     const body = (await res.json()) as { token?: unknown };
     if (typeof body.token !== "string" || body.token.length === 0) {

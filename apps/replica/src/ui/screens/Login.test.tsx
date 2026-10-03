@@ -100,6 +100,31 @@ describe("Login", () => {
     expect(screen.getByText(/não pode ser redefinida/i)).toBeDefined();
   });
 
+  it("offers to enter with a code on first access, and can return from it", async () => {
+    render(<Login onLogin={vi.fn()} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Entrar com código" }));
+    expect(await screen.findByRole("heading", { name: "Entrar com código" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Criar acesso" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Voltar" }));
+    expect(screen.getByRole("button", { name: "Criar acesso" })).toBeDefined();
+  });
+
+  it("does not offer to enter with a code once the device is already enrolled", async () => {
+    stubSuccessfulRegistration();
+    render(<Login onLogin={vi.fn()} />);
+    await enrol(PASSWORD, PASSWORD);
+    await vi.waitFor(() => expect(screen.queryByText("Primeiro acesso")).toBeNull(), {
+      timeout: 10_000,
+    });
+
+    cleanup();
+    render(<Login onLogin={vi.fn()} />);
+
+    expect(screen.queryByRole("button", { name: "Entrar com código" })).toBeNull();
+  });
+
   it("asks for no confirmation once the device is already enrolled", async () => {
     stubSuccessfulRegistration();
     render(<Login onLogin={vi.fn()} />);
