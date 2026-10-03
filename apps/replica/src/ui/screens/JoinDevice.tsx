@@ -20,6 +20,9 @@ import { PasswordField } from "../PasswordField.js";
 
 // pt-BR text below is diacritic-sensitive; tests pin it verbatim.
 
+const INSECURE_ORIGIN =
+  "Abra o app por https ou localhost. Neste endereço o navegador não libera a criptografia necessária.";
+
 const SCAN_INSTRUCTION =
   "Aponte a câmera para o código mostrado no aparelho que já está cadastrado.";
 
@@ -31,6 +34,12 @@ const JOIN_FAILED = "Não foi possível concluir a entrada. Tente novamente.";
 const PASSWORD_MISMATCH = "As senhas não coincidem.";
 
 const NAME_REQUIRED = "Informe seu nome.";
+
+// crypto.subtle needs a secure context — this device unwraps a key and seals its own vault on
+// first contact, so a plain-http join fails at the first key operation unless checked up front.
+function cryptoAvailable(): boolean {
+  return typeof crypto !== "undefined" && crypto.subtle !== undefined;
+}
 
 type Identity = "self" | "other";
 
@@ -98,6 +107,7 @@ export function JoinDevice({
   const [visible, setVisible] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const ready = cryptoAvailable();
 
   useEffect(() => {
     if (scan.status !== "scanning") return;
@@ -180,6 +190,12 @@ export function JoinDevice({
       </header>
 
       <div className="space-y-4 p-4">
+        {!ready && (
+          <p role="alert" className="text-sm text-status-deceased">
+            {INSECURE_ORIGIN}
+          </p>
+        )}
+
         {scan.status === "scanning" && (
           <>
             <p className="text-sm text-text-muted">{SCAN_INSTRUCTION}</p>
@@ -274,7 +290,7 @@ export function JoinDevice({
 
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || !ready}
               className="h-12 w-full rounded-xl bg-brand-500 font-medium text-white disabled:opacity-60"
             >
               {busy ? "Entrando..." : "Entrar"}

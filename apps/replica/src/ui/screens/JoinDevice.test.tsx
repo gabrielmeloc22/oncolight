@@ -18,6 +18,12 @@ vi.mock("../../keys/qr-scan.js", () => ({ startQrScan: vi.fn() }));
 const PASSWORD = "senha-do-aparelho-novo";
 type LogRow = { readonly mark: number; readonly payload: string };
 
+/** Simulates an insecure context: getRandomValues works, subtle doesn't. */
+function stubCrypto(subtle: unknown): void {
+  const real = globalThis.crypto;
+  vi.stubGlobal("crypto", { getRandomValues: real.getRandomValues.bind(real), subtle });
+}
+
 /** Captures the `onDecode` callback `JoinDevice` wires up, so a test can simulate a successful read. */
 function stubScanner(): { scan: (payload: AdmissionPayload) => void } {
   let captured: ((text: string) => void) | undefined;
@@ -146,6 +152,19 @@ afterEach(async () => {
 });
 
 describe("JoinDevice", () => {
+  it("explains an insecure origin instead of offering a button that cannot work", async () => {
+    const { payload, phrase } = await buildPayload();
+    const { scan } = stubScanner();
+    stubCrypto(undefined);
+    render(<JoinDevice onLogin={vi.fn()} onBack={vi.fn()} />);
+
+    await scanAndTypePhrase(scan, payload, phrase);
+
+    expect(screen.getByRole("alert").textContent).toMatch(/https ou localhost/i);
+    const button = screen.getByRole("button", { name: "Entrar" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+  }, 15_000);
+
   it("leaves no half-built vault when the phrase is wrong", async () => {
     const { payload } = await buildPayload();
     const { scan } = stubScanner();
