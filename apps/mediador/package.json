@@ -14,6 +14,7 @@
   },
   "devDependencies": {
     "@multi-class-crdt/engine": "workspace:*",
+    "@multi-class-crdt/envelope": "workspace:*",
     "@multi-class-crdt/exchange": "workspace:*",
     "@multi-class-crdt/schema-oncolight": "workspace:*",
     "@types/better-sqlite3": "^9.6.0",

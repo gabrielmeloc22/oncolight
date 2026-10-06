@@ -5,8 +5,18 @@ import {
   type Engine,
   memoryStore,
   type Op,
+  type OpDraft,
   type OpId,
+  WORKSPACE,
 } from "@multi-class-crdt/engine";
+import {
+  open as envelopeOpen,
+  seal as envelopeSeal,
+  generateKey,
+  type Keys,
+  type Sealed,
+  wrapKey,
+} from "@multi-class-crdt/envelope";
 import { type CursorStore, createExchange, type VersionVector } from "@multi-class-crdt/exchange";
 import {
   amendSession,
@@ -14,6 +24,7 @@ import {
   blankSessionDraft,
   changeStatus,
   createPatient,
+  distributeKey,
   patientAudit,
   patientList,
   patientProfile,
@@ -54,19 +65,61 @@ async function registerReplica(db: Db, replicaId: string): Promise<string> {
   return body.token;
 }
 
-// The real seal/open live in the replica; this test only needs the wire to carry the same bytes.
-async function temporaryPlaintextSeal(op: Op): Promise<string> {
-  return JSON.stringify(op);
+type TestKeys = {
+  readonly keys: Keys;
+  /** Distribution drafts for any scope in `drafts` with no key yet, to prefix them. */
+  readonly distributeFor: (drafts: readonly OpDraft[]) => Promise<OpDraft[]>;
+};
+
+/**
+ * One workspace key and a content key per patient, held here rather than
+ * derived from the log. Delivery order and the same-page harvest are pinned in
+ * the replica's own suite, where the composer that does them lives; what these
+ * tests prove is that the bytes crossing the mediador are real ciphertext.
+ */
+async function testKeys(): Promise<TestKeys> {
+  const workspace = await generateKey();
+  const content = new Map<string, CryptoKey>();
+  return {
+    keys: { workspace, content: (scope) => content.get(scope) },
+    async distributeFor(drafts) {
+      const fresh = [...new Set(drafts.map((d) => d.scope))].filter(
+        (scope) => scope !== WORKSPACE && !content.has(scope),
+      );
+      const out: OpDraft[] = [];
+      for (const scope of fresh) {
+        const key = await generateKey();
+        content.set(scope, key);
+        out.push(...distributeKey(scope, await wrapKey(key, workspace)));
+      }
+      return out;
+    },
+  };
 }
 
-async function temporaryPlaintextOpen(
-  payload: string,
-): Promise<Op | { readonly unreadable: true }> {
-  try {
-    return JSON.parse(payload) as Op;
-  } catch {
-    return { unreadable: true };
-  }
+// The distribution op carries the content key, so it opens with one everybody already has.
+function sealedWithFor(op: Op): "workspace" | "content" {
+  return op.entity.kind === "patientKey" || op.scope === WORKSPACE ? "workspace" : "content";
+}
+
+function cryptoFor(keys: Keys) {
+  return {
+    seal: async (op: Op): Promise<string> =>
+      JSON.stringify(await envelopeSeal(op, keys, 0, sealedWithFor(op))),
+    open: async (payload: string): Promise<Op | { readonly unreadable: true }> => {
+      try {
+        const opened = await envelopeOpen(JSON.parse(payload) as Sealed, keys);
+        return opened.ok ? opened.op : { unreadable: true };
+      } catch {
+        return { unreadable: true };
+      }
+    },
+  };
+}
+
+/** A workspace key nobody in the log ever distributed under. */
+async function strangerKeys(): Promise<Keys> {
+  return { workspace: await generateKey(), content: () => undefined };
 }
 
 function memoryCursors(): CursorStore {
@@ -84,23 +137,37 @@ function memoryCursors(): CursorStore {
   };
 }
 
-async function replicaEngine(replica: string): Promise<Engine> {
-  return createEngine({
+async function replicaEngine(replica: string, tk: TestKeys): Promise<Engine> {
+  const engine = await createEngine({
     store: memoryStore(),
     schema: schemaOncoLight,
     actor: "clinico" as never,
     replica: replica as never,
   });
+  // The same wrapping the app puts around commit, so a patient's key always
+  // lands at a lower sequence than the clinical writes it unlocks.
+  return {
+    ...engine,
+    record: {
+      ...engine.record,
+      commit: async (drafts) =>
+        engine.record.commit([...(await tk.distributeFor(drafts)), ...drafts]),
+    },
+  };
 }
 
-function exchangeFor(engine: Engine, token: string, fetchImpl: typeof globalThis.fetch) {
+function exchangeFor(
+  engine: Engine,
+  token: string,
+  fetchImpl: typeof globalThis.fetch,
+  keys: Keys,
+) {
   return createExchange({
     replication: engine.replication,
     cursors: memoryCursors(),
     token,
     baseUrl: BASE,
-    seal: temporaryPlaintextSeal,
-    open: temporaryPlaintextOpen,
+    ...cryptoFor(keys),
     fetch: fetchImpl,
   });
 }
@@ -222,10 +289,11 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
     const fetchImpl = directFetch(db);
     const token = await registerReplica(db, "workspace-device");
 
-    const a = await replicaEngine("a");
-    const b = await replicaEngine("b");
-    const exA = exchangeFor(a, token, fetchImpl);
-    const exB = exchangeFor(b, token, fetchImpl);
+    const tk = await testKeys();
+    const a = await replicaEngine("a", tk);
+    const b = await replicaEngine("b", tk);
+    const exA = exchangeFor(a, token, fetchImpl, tk.keys);
+    const exB = exchangeFor(b, token, fetchImpl, tk.keys);
 
     await a.record.commit(
       createPatient("p1", {
@@ -314,10 +382,11 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
     const fetchImpl = directFetch(db);
     const token = await registerReplica(db, "workspace-device");
 
-    const a = await replicaEngine("a");
-    const b = await replicaEngine("b");
-    const exA = exchangeFor(a, token, fetchImpl);
-    const exB = exchangeFor(b, token, fetchImpl);
+    const tk = await testKeys();
+    const a = await replicaEngine("a", tk);
+    const b = await replicaEngine("b", tk);
+    const exA = exchangeFor(a, token, fetchImpl, tk.keys);
+    const exB = exchangeFor(b, token, fetchImpl, tk.keys);
 
     await a.record.commit(createPatient("p1", { name: "Bento Carvalho", recordNumber: "0002" }));
     await a.record.commit(changeStatus("p1", "in_treatment"));
@@ -359,17 +428,22 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
     const fetchImpl = directFetch(db);
     const token = await registerReplica(db, "workspace-device");
 
-    const a = await replicaEngine("a");
-    const b = await replicaEngine("b");
-    const exA = exchangeFor(a, token, fetchImpl);
+    const tk = await testKeys();
+    const a = await replicaEngine("a", tk);
+    const b = await replicaEngine("b", tk);
+    const exA = exchangeFor(a, token, fetchImpl, tk.keys);
 
-    // 501 patients, one attribute op each: strictly more than PULL_LIMIT.
-    const BACKLOG = 501;
+    // Each patient costs a create op and the key op that unlocks it, so this is
+    // over two full pages of backlog.
+    const PATIENTS = 501;
     const drafts = [];
-    for (let i = 0; i < BACKLOG; i++) {
+    for (let i = 0; i < PATIENTS; i++) {
       drafts.push(...createPatient(`p${i}`, { name: `Paciente ${i}` }));
     }
     await a.record.commit(drafts);
+
+    const BACKLOG = a.replication.export({}).length;
+    expect(BACKLOG).toBe(PATIENTS * 2);
 
     const published = await exA.publish();
     expect(published.published).toBe(BACKLOG);
@@ -382,17 +456,82 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
     expect(onePageRows).toHaveLength(500);
 
     const fetchSpy = vi.fn(fetchImpl);
-    const exB = exchangeFor(b, token, fetchSpy);
+    const exB = exchangeFor(b, token, fetchSpy, tk.keys);
 
     const result = await exB.requestSince();
 
     expect(result.applied).toBe(BACKLOG);
     expect(result.duplicates).toBe(0);
-    // Two data pages (500 + 1) plus the empty page that terminates the drain.
-    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    // Three data pages (500 + 500 + 2) plus the empty page that terminates the drain.
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
 
-    expect(b.record.select(patientList).get()).toHaveLength(BACKLOG);
+    expect(b.record.select(patientList).get()).toHaveLength(PATIENTS);
     expect(b.record.select(patientList).get()).toEqual(a.record.select(patientList).get());
+  });
+
+  it("stores nothing that names the patient any operation concerns", async () => {
+    const db = openDb(":memory:");
+    const fetchImpl = directFetch(db);
+    const token = await registerReplica(db, "workspace-device");
+
+    const tk = await testKeys();
+    const a = await replicaEngine("a", tk);
+    await a.record.commit(createPatient("p1", { name: "Ana Beatriz", recordNumber: "0001" }));
+    await exchangeFor(a, token, fetchImpl, tk.keys).publish();
+
+    const rows = db.since(0, 1000);
+
+    // Without this, an empty log would satisfy every assertion below.
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.payload).not.toContain("Ana Beatriz");
+      expect(row.payload).not.toContain("0001");
+      expect(row.payload).not.toContain("recordNumber");
+    }
+  });
+
+  it("hands a stranger's workspace key nothing it can open", async () => {
+    const db = openDb(":memory:");
+    const fetchImpl = directFetch(db);
+    const token = await registerReplica(db, "workspace-device");
+
+    const tk = await testKeys();
+    const a = await replicaEngine("a", tk);
+    await a.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    await a.record.commit(recordSession("p1", fullSessionDraft()));
+    await exchangeFor(a, token, fetchImpl, tk.keys).publish();
+
+    const rows = db.since(0, 1000);
+    const stranger = cryptoFor(await strangerKeys());
+    const opened = await Promise.all(rows.map((row) => stranger.open(row.payload)));
+
+    // Absent plaintext only proves encoding; a wrong key failing proves encryption.
+    expect(rows.length).toBeGreaterThan(0);
+    expect(opened.every((result) => "unreadable" in result)).toBe(true);
+  });
+
+  it("shows nothing to a replica that lacks the workspace key", async () => {
+    const db = openDb(":memory:");
+    const fetchImpl = directFetch(db);
+    const token = await registerReplica(db, "workspace-device");
+
+    const tk = await testKeys();
+    const a = await replicaEngine("a", tk);
+    await a.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    await a.record.commit(recordSession("p1", fullSessionDraft()));
+    await exchangeFor(a, token, fetchImpl, tk.keys).publish();
+
+    const stranger = await replicaEngine("estranho", await testKeys());
+    const result = await exchangeFor(
+      stranger,
+      token,
+      fetchImpl,
+      await strangerKeys(),
+    ).requestSince();
+
+    expect(result.applied).toBe(0);
+    expect(result.unreadable).toBeGreaterThan(0);
+    expect(stranger.record.select(patientList).get()).toHaveLength(0);
   });
 
   /** Round-trips every operation through the opaque SQLite BLOB — accented text is what would
@@ -403,8 +542,9 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
     const fetchImpl = directFetch(db);
     const token = await registerReplica(db, "workspace-device");
 
-    const source = await replicaEngine("aparelho-1");
-    const exSource = exchangeFor(source, token, fetchImpl);
+    const tk = await testKeys();
+    const source = await replicaEngine("aparelho-1", tk);
+    const exSource = exchangeFor(source, token, fetchImpl, tk.keys);
 
     await source.record.commit(
       createPatient("p1", {
@@ -494,8 +634,8 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
     expect(published.published).toBe(wholeLog.length);
 
     // Never called `commit`; everything it knows came from the mediador.
-    const fresh = await replicaEngine("aparelho-2");
-    const exFresh = exchangeFor(fresh, token, fetchImpl);
+    const fresh = await replicaEngine("aparelho-2", tk);
+    const exFresh = exchangeFor(fresh, token, fetchImpl, tk.keys);
     const pulled = await exFresh.requestSince();
 
     expect(pulled.applied).toBe(wholeLog.length);
@@ -586,7 +726,8 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
       const { token } = (await registered.json()) as { token: string };
 
       const BATCH = 500;
-      const source = await replicaEngine("aparelho-1");
+      const tk = await testKeys();
+      const source = await replicaEngine("aparelho-1", tk);
 
       let perPatient = 0;
       let patients = 0;
@@ -606,8 +747,13 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
       const batch = source.replication.export({});
       expect(batch).toHaveLength(BATCH);
 
+      const crypto = cryptoFor(tk.keys);
       const wireBytes = Buffer.byteLength(
-        JSON.stringify(batch.map((op) => ({ opId: op.id, payload: JSON.stringify(op) }))),
+        JSON.stringify(
+          await Promise.all(
+            batch.map(async (op) => ({ opId: op.id, payload: await crypto.seal(op) })),
+          ),
+        ),
         "utf8",
       );
 
@@ -616,8 +762,7 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
         cursors: memoryCursors(),
         token,
         baseUrl,
-        seal: temporaryPlaintextSeal,
-        open: temporaryPlaintextOpen,
+        ...crypto,
       });
       const published = await exSource.publish();
       expect(published.published).toBe(BATCH);
