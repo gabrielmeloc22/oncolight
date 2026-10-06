@@ -318,11 +318,11 @@ describe("distributeKey", () => {
     expect(op.payload).toEqual({ wrapped: "d3JhcHBlZA==" });
   });
 
-  it("stays invisible to every clinical projection", async () => {
+  it("stays out of the patient list and the audit trail", async () => {
     const ops = [...createPatient("p1", { name: "Teste" }), ...distributeKey("p1", "k")];
     const engine = await engineWith(ops);
 
     expect(engine.project(patientList)).toHaveLength(1);
-    expect(engine.project(patientAudit("p1"))).toHaveLength(1); // só o atributo de nome
+    expect(engine.project(patientAudit("p1"))).toHaveLength(1); // the name attribute alone
   });
 });

@@ -1,4 +1,4 @@
-import { keyFromPhrase, wrapKey } from "@multi-class-crdt/envelope";
+import { keyFromPhrase, sealText, wrapKey } from "@multi-class-crdt/envelope";
 import { DEFAULT_ITERATIONS, type Vault } from "../auth/vault.js";
 import { mediadorBaseUrl } from "../mediador-url.js";
 import { BIP39_PT } from "./bip39-pt.js";
@@ -9,7 +9,7 @@ const WORDS_PER_PHRASE = 6;
 // low 11 bits picks a word with no bias and no need for rejection sampling.
 const WORD_MASK = BIP39_PT.length - 1;
 
-/** Seis palavras de uma lista de 2048 — ~66 bits, falável em voz alta. */
+/** Six words from a list of 2048: ~66 bits, and speakable aloud. */
 export function generatePhrase(): string {
   const picks = new Uint16Array(WORDS_PER_PHRASE);
   crypto.getRandomValues(picks);
@@ -19,7 +19,7 @@ export function generatePhrase(): string {
 export type AdmissionPayload = {
   readonly wrappedWorkspaceKey: string;
   readonly salt: string;
-  readonly grant: string;
+  readonly sealedGrant: string;
   readonly actorId: string;
   readonly actorName: string;
   readonly mediadorUrl: string;
@@ -32,9 +32,11 @@ function randomSalt(): string {
 }
 
 /**
- * Builds the code A shows B: the workspace key wrapped under a key derived from a
- * fresh spoken phrase, never the key itself. `grant` is already obtained from the
- * mediador by the caller — this function makes no network call of its own.
+ * Builds the code A shows B. Both the workspace key and the admission grant are
+ * sealed under a key derived from a fresh spoken phrase, so a photographed code
+ * admits nothing on its own: the mediador will not redeem a grant nobody can read.
+ * `grant` is already obtained from the mediador by the caller — this function makes
+ * no network call of its own.
  */
 export async function buildAdmission(
   vault: Vault,
@@ -51,10 +53,10 @@ export async function buildAdmission(
     payload: {
       wrappedWorkspaceKey,
       salt,
-      grant,
+      sealedGrant: await sealText(grant, phraseKey),
       actorId: vault.actorId,
       actorName: vault.actorName,
-      mediadorUrl: mediadorBaseUrl(),
+      mediadorUrl: vault.mediadorUrl ?? mediadorBaseUrl(),
       epoch: vault.epoch,
     },
   };

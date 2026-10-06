@@ -5,7 +5,11 @@ export type Sealed = { readonly opId: string; readonly payload: string };
 
 export type Opened =
   | { readonly ok: true; readonly op: Op }
-  | { readonly ok: false; readonly scope: string; readonly reason: "no-content-key" };
+  | {
+      readonly ok: false;
+      readonly scope: string;
+      readonly reason: "no-content-key" | "id-mismatch";
+    };
 
 type SealedWith = "workspace" | "content";
 
@@ -54,5 +58,11 @@ export async function open(sealed: Sealed, keys: Keys): Promise<Opened> {
 
   const innerBytes = await openBytes(envelope.inner, innerKey);
   const op = JSON.parse(decoder.decode(innerBytes)) as Op;
+  // Only the outer id is authenticated, so a holder of the workspace key could
+  // re-envelope one operation's inner seal under another id. Refusing the mismatch
+  // stops that row from being imported as an operation it is not.
+  if (op.id !== sealed.opId) {
+    return { ok: false, scope: envelope.scope, reason: "id-mismatch" };
+  }
   return { ok: true, op };
 }

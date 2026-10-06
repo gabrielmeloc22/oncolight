@@ -18,10 +18,11 @@ function testVault(overrides: Partial<Vault> = {}): Vault {
   };
 }
 
-function stubGrant(grant = "grant-de-teste-abc"): ReturnType<typeof vi.fn> {
+// Mirrors what the mediador actually answers, validity included.
+function stubGrant(grant = "grant-de-teste-abc", validForMinutes = 10): ReturnType<typeof vi.fn> {
   const fetchMock = vi
     .fn()
-    .mockResolvedValue(new Response(JSON.stringify({ grant }), { status: 201 }));
+    .mockResolvedValue(new Response(JSON.stringify({ grant, validForMinutes }), { status: 201 }));
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
@@ -73,6 +74,15 @@ describe("AddDevice", () => {
 
     expect(
       screen.getByText("Este código vale por 10 minutos e só pode ser usado uma vez."),
+    ).toBeDefined();
+  });
+
+  it("states the validity the mediador reported, not a duration of its own", async () => {
+    stubGrant("grant-de-teste-abc", 3);
+    mount(testVault());
+
+    expect(
+      await screen.findByText("Este código vale por 3 minutos e só pode ser usado uma vez."),
     ).toBeDefined();
   });
 

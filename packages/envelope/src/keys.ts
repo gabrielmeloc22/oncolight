@@ -61,6 +61,15 @@ export async function sealBytes(
   return toBase64(out);
 }
 
+/** A short secret, sealed under a key the recipient derives rather than receives. */
+export async function sealText(plaintext: string, key: CryptoKey): Promise<string> {
+  return sealBytes(encoder.encode(plaintext), key);
+}
+
+export async function openText(sealed: string, key: CryptoKey): Promise<string> {
+  return new TextDecoder().decode(await openBytes(sealed, key));
+}
+
 export async function openBytes(
   sealed: string,
   key: CryptoKey,

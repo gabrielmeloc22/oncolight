@@ -15,22 +15,32 @@ const VOICE_INSTRUCTION =
   "está com ele. A frase nunca deve ser digitada a partir desta tela nem enviada pela rede — só " +
   "vale falada, entre vocês dois.";
 
-const GRANT_VALIDITY = "Este código vale por 10 minutos e só pode ser usado uma vez.";
+const grantValidity = (minutes: number) =>
+  `Este código vale por ${minutes} minutos e só pode ser usado uma vez.`;
 
 type State =
   | { readonly status: "loading" }
   | { readonly status: "error" }
-  | { readonly status: "ready"; readonly phrase: string; readonly qrSrc: string };
+  | {
+      readonly status: "ready";
+      readonly phrase: string;
+      readonly qrSrc: string;
+      readonly minutes: number | undefined;
+    };
 
-async function requestGrant(baseUrl: string, token: string): Promise<string | undefined> {
+type Grant = { readonly grant: string; readonly minutes: number | undefined };
+
+async function requestGrant(baseUrl: string, token: string): Promise<Grant | undefined> {
   try {
     const res = await fetch(`${baseUrl}/admissions`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return undefined;
-    const body = (await res.json()) as { grant?: unknown };
-    return typeof body.grant === "string" ? body.grant : undefined;
+    const body = (await res.json()) as { grant?: unknown; validForMinutes?: unknown };
+    if (typeof body.grant !== "string") return undefined;
+    const minutes = typeof body.validForMinutes === "number" ? body.validForMinutes : undefined;
+    return { grant: body.grant, minutes };
   } catch {
     return undefined;
   }
@@ -49,14 +59,16 @@ export function AddDevice({ vault }: { readonly vault: Vault }) {
     let alive = true;
     (async () => {
       const token = vault.mediadorToken;
-      const grant = token ? await requestGrant(mediadorBaseUrl(), token) : undefined;
-      if (!grant) {
+      const issued = token
+        ? await requestGrant(vault.mediadorUrl ?? mediadorBaseUrl(), token)
+        : undefined;
+      if (!issued) {
         if (alive) setState({ status: "error" });
         return;
       }
-      const { payload, phrase } = await buildAdmission(vault, grant);
+      const { payload, phrase } = await buildAdmission(vault, issued.grant);
       const qrSrc = await qrCodeFor(payload);
-      if (alive) setState({ status: "ready", phrase, qrSrc });
+      if (alive) setState({ status: "ready", phrase, qrSrc, minutes: issued.minutes });
     })();
     return () => {
       alive = false;
@@ -93,7 +105,9 @@ export function AddDevice({ vault }: { readonly vault: Vault }) {
             </section>
 
             <p className="text-sm text-text-muted">{VOICE_INSTRUCTION}</p>
-            <p className="text-xs text-text-muted">{GRANT_VALIDITY}</p>
+            {state.minutes !== undefined && (
+              <p className="text-xs text-text-muted">{grantValidity(state.minutes)}</p>
+            )}
           </>
         )}
       </div>

@@ -12,7 +12,8 @@ import type { Db } from "./db.js";
 const PULL_LIMIT = 500;
 
 /** How long an admission grant stays redeemable after it is issued. */
-const GRANT_TTL_MS = 10 * 60 * 1000;
+const GRANT_TTL_MINUTES = 10;
+const GRANT_TTL_MS = GRANT_TTL_MINUTES * 60 * 1000;
 
 /** Vite's dev-server default port. */
 export const DEFAULT_ALLOWED_ORIGIN = "http://localhost:5173";
@@ -102,7 +103,9 @@ async function handleCreateAdmission(req: Request, db: Db): Promise<Response> {
   const grant = randomBytes(32).toString("hex");
   db.createGrant(hashToken(grant), Date.now() + GRANT_TTL_MS);
 
-  return jsonResponse(201, { grant });
+  // The validity travels with the grant: the screen that shows it cannot import
+  // this constant, and a hardcoded duration there would drift from this one.
+  return jsonResponse(201, { grant, validForMinutes: GRANT_TTL_MINUTES });
 }
 
 type PublishItem = { readonly opId: string; readonly payload: string };

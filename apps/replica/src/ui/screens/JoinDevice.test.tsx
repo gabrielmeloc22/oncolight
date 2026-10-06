@@ -1,5 +1,5 @@
 import { createEngine, memoryStore } from "@multi-class-crdt/engine";
-import { keyFromPhrase, wrapKey } from "@multi-class-crdt/envelope";
+import { keyFromPhrase, openText, sealText, wrapKey } from "@multi-class-crdt/envelope";
 import { registerActor, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -43,7 +43,9 @@ function stubScanner(): {
   return { scan: (payload) => scanRaw(JSON.stringify(payload)), scanRaw };
 }
 
-/** The real admission payload shape: a key wrapped under a phrase-derived key, never in the clear. */
+const GRANT = "grant-de-teste-abc123";
+
+/** The real admission payload shape: the key and the grant both sealed under a phrase-derived key. */
 async function buildPayload(): Promise<{
   readonly payload: AdmissionPayload;
   readonly phrase: string;
@@ -66,7 +68,7 @@ async function buildPayload(): Promise<{
     payload: {
       wrappedWorkspaceKey: await wrapKey(workspace, phraseKey),
       salt,
-      grant: "grant-de-teste-abc123",
+      sealedGrant: await sealText(GRANT, phraseKey),
       actorId: "actor-origem-do-teste",
       actorName: "Helena Original",
       mediadorUrl: "https://mediador-de-teste.example",
@@ -221,6 +223,36 @@ describe("JoinDevice", () => {
     );
   }, 15_000);
 
+  it("carries no redeemable grant in the code itself, so a photograph of it admits nothing", async () => {
+    const { payload } = await buildPayload();
+
+    // The whole point of the second factor: everything in the QR is either public
+    // or sealed under the spoken phrase.
+    expect(JSON.stringify(payload)).not.toContain(GRANT);
+    expect(payload.sealedGrant).not.toBe(GRANT);
+
+    const wrongPhrase = await keyFromPhrase(
+      "frase que ninguem falou em voz alta",
+      payload.salt,
+      DEFAULT_ITERATIONS,
+    );
+    await expect(openText(payload.sealedGrant, wrongPhrase)).rejects.toThrow();
+  }, 15_000);
+
+  it("joins with a phrase a phone capitalised and padded, since only the words were spoken", async () => {
+    const { payload, phrase } = await buildPayload();
+    const { scan } = stubScanner();
+    stubMediador();
+    const onLogin = vi.fn();
+    render(<JoinDevice onLogin={onLogin} onBack={vi.fn()} />);
+
+    const asTypedOnAPhone = ` ${phrase.charAt(0).toUpperCase()}${phrase.slice(1)}  `;
+    await scanAndTypePhrase(scan, payload, asTypedOnAPhone);
+    await fillPasswordAndSubmit();
+
+    await vi.waitFor(() => expect(onLogin).toHaveBeenCalledOnce(), { timeout: 15_000 });
+  }, 15_000);
+
   it("redeems the grant from the code, at the mediador the code names", async () => {
     const { payload, phrase } = await buildPayload();
     const { scan } = stubScanner();
@@ -240,7 +272,7 @@ describe("JoinDevice", () => {
     const [url, init] = call as [string, RequestInit];
     expect(url).toBe(`${payload.mediadorUrl}/replicas`);
     const body = JSON.parse(init.body as string) as { replicaId: string; grant: string };
-    expect(body.grant).toBe(payload.grant);
+    expect(body.grant).toBe(GRANT);
     expect(body.replicaId).toBe(thisReplicaId());
   }, 15_000);
 

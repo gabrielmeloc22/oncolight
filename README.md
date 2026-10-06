@@ -62,5 +62,8 @@ the mediador above before anything is saved.
   leaked code alone admits nothing.
 - **Operations are sealed before they leave a device.** The mediador
   stores and relays ciphertext it cannot read, and the key that opens it
-  never reaches the server. The sample data in this repo is synthetic;
-  do not point this at real patient data without a review of its own.
+  never reaches the server. That key lives only in the sealed vault on
+  each enrolled device, so if every enrolled device is lost the records
+  cannot be recovered from the server alone. Keep a second device
+  enrolled. The sample data in this repo is synthetic; do not point this
+  at real patient data without a review of its own.

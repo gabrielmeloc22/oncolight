@@ -2,7 +2,7 @@ import type { Op } from "@multi-class-crdt/engine";
 import fc from "fast-check";
 import { expect, it } from "vitest";
 import { open, seal } from "./envelope.js";
-import { generateKey, type Keys } from "./keys.js";
+import { generateKey, type Keys, openBytes, sealBytes } from "./keys.js";
 
 async function testKeys(scope: string): Promise<Keys> {
   const workspace = await generateKey();
@@ -209,4 +209,30 @@ it("round-trips any operation", async () => {
     ),
     { numRuns: 200 },
   );
+});
+
+it("refuses a row whose inner operation is not the one the outer id names", async () => {
+  const keys = await testKeys("p1");
+  const real = await seal(fakeOp("op-a", "p1"), keys, 0, "content");
+
+  // The outer seal authenticates opId, so a forger cannot simply relabel a row.
+  // It can rebuild the envelope around another operation's inner seal and bind the
+  // new id properly. The mediador dedupes on the outer id, so without this check the
+  // receiver would import "op-a" a second time and never see "op-b" at all.
+  const outer = JSON.parse(
+    new TextDecoder().decode(
+      await openBytes(real.payload, keys.workspace, new TextEncoder().encode(real.opId)),
+    ),
+  ) as { readonly inner: string; readonly scope: string; readonly epoch: number };
+  const forged = await sealBytes(
+    new TextEncoder().encode(JSON.stringify({ ...outer, sealedWith: "content" })),
+    keys.workspace,
+    new TextEncoder().encode("op-b"),
+  );
+
+  const opened = await open({ opId: "op-b", payload: forged }, keys);
+
+  expect(opened.ok).toBe(false);
+  expect(opened.ok === false && opened.reason).toBe("id-mismatch");
+  expect((await open(real, keys)).ok).toBe(true);
 });

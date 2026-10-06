@@ -31,7 +31,8 @@ function divergenceLabel(count: number): string {
     : `${count} divergências aguardando revisão humana.`;
 }
 
-/** Surfaces rows this device pulled but couldn't parse, so none are silently discarded. */
+/** Rows this device pulled but couldn't open, counted for as long as this screen
+ *  lives. The count is not stored, so a reload clears it while the rows stay gone. */
 function unreadableLabel(count: number): string {
   if (count === 0) return "Nenhuma operação recebida ficou ilegível.";
   return count === 1

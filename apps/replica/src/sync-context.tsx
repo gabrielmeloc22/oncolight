@@ -92,6 +92,7 @@ export function SyncProvider({
   const composed = useMemo(() => {
     if (!token) return undefined;
     const cursors = dexieCursorStore();
+    const crypto = cryptoDeps(replication, vault.workspaceKey, vault.epoch);
     const deps: ExchangeDeps = {
       replication,
       cursors,
@@ -99,10 +100,13 @@ export function SyncProvider({
       // A device that joined by code keeps talking to the mediador it joined at,
       // not whatever this build happens to be configured with.
       baseUrl: vault.mediadorUrl ?? mediadorBaseUrl(),
-      ...cryptoDeps(replication, vault.workspaceKey, vault.epoch),
+      seal: crypto.seal,
+      open: crypto.open,
     };
-    return { exchange: createExchange(deps), cursors };
+    return { exchange: createExchange(deps), cursors, dispose: crypto.dispose };
   }, [replication, token, vault.workspaceKey, vault.epoch, vault.mediadorUrl]);
+
+  useEffect(() => composed?.dispose, [composed]);
 
   // Starts at EMPTY_VV so pendingToPublish over-counts rather than risking a false "everything sent".
   const [lastPublishedVV, setLastPublishedVV] = useState<VersionVector>(EMPTY_VV);

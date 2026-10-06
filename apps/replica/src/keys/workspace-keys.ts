@@ -22,7 +22,7 @@ export async function exportWorkspaceKey(key: CryptoKey): Promise<string> {
   return btoa(String.fromCharCode(...raw));
 }
 
-/** Mapa de escopo para chave, montado do log numa passada. Só memória. */
+/** Scope-to-key map, built from the log in one pass. Memory only. */
 export async function keyMapFrom(ops: readonly Op[], workspace: CryptoKey): Promise<Keys> {
   const content = new Map<string, CryptoKey>();
   for (const op of ops) {
@@ -87,25 +87,32 @@ export function cryptoDeps(
 ): {
   readonly seal: (op: Op) => Promise<string>;
   readonly open: (payload: string) => Promise<Op | { readonly unreadable: true }>;
+  /** Drops the log subscription. Call it when the composed exchange is replaced. */
+  readonly dispose: () => void;
 } {
   const workspace = importWorkspaceKey(workspaceKeyBase64);
   const harvested = new Map<string, CryptoKey>();
-  // Keyed by log size, which only ever grows: cheap proof the log hasn't
-  // changed since, so a whole pull page doesn't re-derive every patient's
-  // key from scratch per row. Key rotation and log compaction both break that
-  // premise, since either can change content without changing the count.
-  let cache: { readonly size: number; readonly keys: Keys } | undefined;
+  // Invalidated by subscription rather than by comparing log size, because
+  // `export` filters and sorts the whole log: reading its length per row made
+  // each sealed row cost a sort of everything before it.
+  let cache: Keys | undefined;
+  let stale = true;
+  const unsubscribe = replication.subscribe(() => {
+    stale = true;
+  });
 
   async function currentKeys(ws: CryptoKey): Promise<Keys> {
-    const ops = replication.export({});
-    if (!cache || cache.size !== ops.length) {
-      cache = { size: ops.length, keys: await keyMapFrom(ops, ws) };
+    if (stale || !cache) {
+      stale = false;
+      cache = await keyMapFrom(replication.export({}), ws);
     }
-    const fromLog = cache.keys;
+    const fromLog = cache;
     return { workspace: ws, content: (scope) => fromLog.content(scope) ?? harvested.get(scope) };
   }
 
   return {
+    dispose: unsubscribe,
+
     async seal(op) {
       // Awaited outside any try/catch: a broken workspace key is an
       // infrastructure failure, not a per-row one, and must propagate.

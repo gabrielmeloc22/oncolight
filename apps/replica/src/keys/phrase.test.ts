@@ -1,4 +1,4 @@
-import { keyFromPhrase, unwrapKey } from "@multi-class-crdt/envelope";
+import { keyFromPhrase, openText, unwrapKey } from "@multi-class-crdt/envelope";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_ITERATIONS, type Vault } from "../auth/vault.js";
 import { BIP39_PT } from "./bip39-pt.js";
@@ -25,6 +25,13 @@ describe("generatePhrase", () => {
     const words = generatePhrase().split(" ");
     expect(words).toHaveLength(6);
     for (const word of words) expect(BIP39_PT).toContain(word);
+  });
+
+  it("draws from exactly 2048 distinct words, the size the index mask depends on", () => {
+    // A dropped line makes the mask 2046, silently halving the entropy per word
+    // while every other phrase test stays green.
+    expect(BIP39_PT).toHaveLength(2048);
+    expect(new Set(BIP39_PT).size).toBe(2048);
   });
 
   it("is drawn fresh each time, not a fixed phrase", () => {
@@ -73,10 +80,28 @@ describe("buildAdmission", () => {
 
     const { payload } = await buildAdmission(vault, "grant-especifico-deste-teste");
 
-    expect(payload.grant).toBe("grant-especifico-deste-teste");
     expect(payload.actorId).toBe("actor-identidade-especifica-do-teste");
     expect(payload.actorName).toBe("Carolina Identidade Especifica Do Teste");
     expect(payload.epoch).toBe(3);
+  });
+
+  it("never puts the grant in the code either, so a photographed code cannot be redeemed", async () => {
+    const vault = await testVault();
+
+    const { payload, phrase } = await buildAdmission(vault, "grant-especifico-deste-teste");
+
+    expect(JSON.stringify(payload)).not.toContain("grant-especifico-deste-teste");
+    const spoken = await keyFromPhrase(phrase, payload.salt, DEFAULT_ITERATIONS);
+    expect(await openText(payload.sealedGrant, spoken)).toBe("grant-especifico-deste-teste");
+  });
+
+  it("seals the grant so nothing but the spoken phrase opens it", async () => {
+    const vault = await testVault();
+
+    const { payload } = await buildAdmission(vault, "grant-1");
+
+    const wrong = await keyFromPhrase("frase que ninguem falou", payload.salt, DEFAULT_ITERATIONS);
+    await expect(openText(payload.sealedGrant, wrong)).rejects.toThrow();
   });
 
   it("points the new device at the same mediador this one already uses", async () => {

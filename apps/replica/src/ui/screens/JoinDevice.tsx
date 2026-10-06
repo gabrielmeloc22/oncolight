@@ -1,5 +1,5 @@
 import { createEngine, newOpId } from "@multi-class-crdt/engine";
-import { keyFromPhrase, unwrapKey } from "@multi-class-crdt/envelope";
+import { keyFromPhrase, openText, unwrapKey } from "@multi-class-crdt/envelope";
 import { createExchange } from "@multi-class-crdt/exchange";
 import { actorNames, registerActor, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
 import { useEffect, useRef, useState } from "react";
@@ -47,6 +47,12 @@ function cryptoAvailable(): boolean {
   return typeof crypto !== "undefined" && crypto.subtle !== undefined;
 }
 
+// Spoken, so only the words carry meaning. Phone keyboards capitalise the first
+// letter and autocorrect dictionary words, and PBKDF2 forgives neither.
+function spokenPhrase(typed: string): string {
+  return typed.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
 type Identity = "self" | "other";
 
 type ScanState =
@@ -59,7 +65,7 @@ function parseAdmissionPayload(text: string): AdmissionPayload | undefined {
     if (
       typeof v.wrappedWorkspaceKey === "string" &&
       typeof v.salt === "string" &&
-      typeof v.grant === "string" &&
+      typeof v.sealedGrant === "string" &&
       typeof v.actorId === "string" &&
       typeof v.actorName === "string" &&
       typeof v.mediadorUrl === "string" &&
@@ -83,16 +89,22 @@ async function pullAndRegisterActor(vault: Vault, mediadorUrl: string): Promise<
     actor: vault.actorId as never,
     replica: thisReplicaId(),
   });
+  const crypto = cryptoDeps(engine.replication, vault.workspaceKey, vault.epoch);
   const exchange = createExchange({
     replication: engine.replication,
     cursors: dexieCursorStore(),
     token: vault.mediadorToken as string,
     baseUrl: mediadorUrl,
-    ...cryptoDeps(engine.replication, vault.workspaceKey, vault.epoch),
+    seal: crypto.seal,
+    open: crypto.open,
   });
-  await exchange.requestSince();
-  if (!engine.record.select(actorNames()).get().has(vault.actorId)) {
-    await engine.record.commit(registerActor(vault.actorId, vault.actorName));
+  try {
+    await exchange.requestSince();
+    if (!engine.record.select(actorNames()).get().has(vault.actorId)) {
+      await engine.record.commit(registerActor(vault.actorId, vault.actorName));
+    }
+  } finally {
+    crypto.dispose();
   }
 }
 
@@ -149,20 +161,22 @@ export function JoinDevice({
     setBusy(true);
     try {
       let workspaceKey: CryptoKey;
+      let grant: string;
       try {
-        const phraseKey = await keyFromPhrase(phrase, payload.salt, DEFAULT_ITERATIONS);
+        const phraseKey = await keyFromPhrase(
+          spokenPhrase(phrase),
+          payload.salt,
+          DEFAULT_ITERATIONS,
+        );
         workspaceKey = await unwrapKey(payload.wrappedWorkspaceKey, phraseKey);
+        grant = await openText(payload.sealedGrant, phraseKey);
       } catch {
         setError(PHRASE_MISMATCH);
         return;
       }
 
       // Redeem before sealing: a vault with no usable token would be stranded, with no retry.
-      const registration = await registerReplica(
-        payload.mediadorUrl,
-        thisReplicaId(),
-        payload.grant,
-      );
+      const registration = await registerReplica(payload.mediadorUrl, thisReplicaId(), grant);
       if (!registration.ok) {
         setError(registration.reason === "denied" ? GRANT_SPENT : JOIN_FAILED);
         return;
@@ -240,6 +254,9 @@ export function JoinDevice({
                 value={phrase}
                 onChange={(e) => setPhrase(e.target.value)}
                 required
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 className="mt-1 h-11 w-full rounded-xl border border-border px-3"
               />
             </div>
