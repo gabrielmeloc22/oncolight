@@ -10,8 +10,10 @@ const FOREIGN_ORIGIN = "https://replica.example.dev";
 // ONCOLIGHT_DB_PATH: ":memory:" keeps these tests off the real database file.
 
 describe("boot", () => {
-  it("boots with no acknowledgement variable set", () => {
-    expect(() => boot({ ONCOLIGHT_DB_PATH: ":memory:" })).not.toThrow();
+  it("boots with no acknowledgement variable set, and does not listen on its own", () => {
+    const server = boot({ ONCOLIGHT_DB_PATH: ":memory:" });
+
+    expect(server.listening).toBe(false);
   });
 });
 

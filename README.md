@@ -55,8 +55,11 @@ the mediador above before anything is saved.
 
 - **A second device registers by invitation.** The mediador locks a
   workspace down after its first replica. To add another, the enrolled
-  device issues a single-use invitation, and the new one reads its QR
-  code or types the spoken phrase.
+  device shows a single-use QR code, and the joining device scans it and
+  then enters a phrase spoken aloud by the person holding the first
+  device. Both are needed. The QR code carries the workspace key wrapped
+  under the phrase, so the phrase never travels over the network and a
+  leaked code alone admits nothing.
 - **Operations are sealed before they leave a device.** The mediador
   stores and relays ciphertext it cannot read, and the key that opens it
   never reaches the server. The sample data in this repo is synthetic;

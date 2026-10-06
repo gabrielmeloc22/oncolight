@@ -17,7 +17,13 @@ describe("About", () => {
   it("says the data is sealed before it leaves, and that the key never reaches the server", () => {
     render(<About />);
 
-    expect(screen.getByText(/cifrados antes de sair/)).toBeDefined();
-    expect(screen.getByText(/nunca é enviada ao servidor/)).toBeDefined();
+    expect(
+      screen.getByText(
+        "Os dados deste aparelho são cifrados antes de sair. O mediador guarda e repassa o que " +
+          "recebe sem conseguir ler: nem conteúdo clínico, nem nome de paciente, nem quem " +
+          "registrou. A chave que abre esses registros fica nos aparelhos da equipe e nunca é " +
+          "enviada ao servidor.",
+      ),
+    ).toBeDefined();
   });
 });
