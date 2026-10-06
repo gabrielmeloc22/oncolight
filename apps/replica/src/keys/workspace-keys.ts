@@ -92,7 +92,8 @@ export function cryptoDeps(
   const harvested = new Map<string, CryptoKey>();
   // Keyed by log size, which only ever grows: cheap proof the log hasn't
   // changed since, so a whole pull page doesn't re-derive every patient's
-  // key from scratch per row.
+  // key from scratch per row. Key rotation and log compaction both break that
+  // premise, since either can change content without changing the count.
   let cache: { readonly size: number; readonly keys: Keys } | undefined;
 
   async function currentKeys(ws: CryptoKey): Promise<Keys> {
