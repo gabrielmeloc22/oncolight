@@ -1,7 +1,6 @@
 // Keep in step with apps/replica/package.json's "version" field — there is no build-time wiring between the two yet.
 const APP_VERSION = "0.0.0";
 
-// States what this app actually does today: records sync unsealed — revisit once encryption exists.
 export function About() {
   return (
     <div className="p-4">
@@ -31,7 +30,12 @@ export function About() {
 
       <section className="rounded-card border border-border bg-surface p-4">
         <h2 className="mb-2 text-sm text-text-muted">Privacidade</h2>
-        <p className="text-sm text-text"></p>
+        <p className="text-sm text-text">
+          Os dados deste aparelho são cifrados antes de sair. O mediador guarda e repassa o que
+          recebe sem conseguir ler: nem conteúdo clínico, nem nome de paciente, nem quem registrou.
+          A chave que abre esses registros fica nos aparelhos da equipe e nunca é enviada ao
+          servidor.
+        </p>
       </section>
     </div>
   );

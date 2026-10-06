@@ -13,4 +13,11 @@ describe("About", () => {
       ),
     ).toBeDefined();
   });
+
+  it("says the data is sealed before it leaves, and that the key never reaches the server", () => {
+    render(<About />);
+
+    expect(screen.getByText(/cifrados antes de sair/)).toBeDefined();
+    expect(screen.getByText(/nunca é enviada ao servidor/)).toBeDefined();
+  });
 });

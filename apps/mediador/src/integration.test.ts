@@ -573,7 +573,7 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
   // The only test that binds a real socket — MAX_BODY_BYTES lives in
   // readBody, which handle() called directly never reaches.
   it("a real 500-operation publish batch passes under the body cap", async () => {
-    const server = boot({ ONCOLIGHT_INSECURE_DEV: "1", ONCOLIGHT_DB_PATH: ":memory:" });
+    const server = boot({ ONCOLIGHT_DB_PATH: ":memory:" });
     await new Promise<void>((resolve) => server.listen(0, resolve));
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 

@@ -53,10 +53,11 @@ the mediador above before anything is saved.
 
 **Two things to keep in mind:**
 
-- **A second device cannot register yet.** The mediador locks a
-  workspace down after its first replica; admitting a second device is
-  Fase 4's work, not this phase's.
-- **`ONCOLIGHT_INSECURE_DEV=1` exists because there is no cryptographic
-  envelope yet.** Every operation this build stores and transmits is
-  UNSEALED — Fase 4 adds the seal. Do not use this build with real
-  patient data.
+- **A second device registers by invitation.** The mediador locks a
+  workspace down after its first replica. To add another, the enrolled
+  device issues a single-use invitation, and the new one reads its QR
+  code or types the spoken phrase.
+- **Operations are sealed before they leave a device.** The mediador
+  stores and relays ciphertext it cannot read, and the key that opens it
+  never reaches the server. The sample data in this repo is synthetic;
+  do not point this at real patient data without a review of its own.

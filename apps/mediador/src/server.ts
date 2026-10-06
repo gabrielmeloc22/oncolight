@@ -4,9 +4,7 @@ import { openDb } from "./db.js";
 import { corsHeaders, DEFAULT_ALLOWED_ORIGIN, handle } from "./handle.js";
 
 /** The mediador's `node:http` boundary: converts sockets to the
- * `Request`/`Response` pair `handle` speaks. There is no cryptographic
- * envelope yet; `boot` refuses to start unless `ONCOLIGHT_INSECURE_DEV=1`
- * is set. */
+ * `Request`/`Response` pair `handle` speaks. */
 
 const DEFAULT_DB_PATH = "/data/oncolight.db";
 const DEFAULT_PORT = 3000;
@@ -88,17 +86,6 @@ export async function sendWebResponse(response: Response, res: ServerResponse): 
   res.end(Buffer.from(await response.arrayBuffer()));
 }
 
-/** Throws unless `ONCOLIGHT_INSECURE_DEV` is exactly `"1"`. */
-function assertUnsealedBuildAcknowledged(env: NodeJS.ProcessEnv): void {
-  if (env.ONCOLIGHT_INSECURE_DEV !== "1") {
-    throw new Error(
-      "refusing to start: this build has no cryptographic envelope " +
-        "and stores/transmits clinical operations UNSEALED. Set ONCOLIGHT_INSECURE_DEV=1 " +
-        "to acknowledge this and start anyway — for local development only, never a pilot.",
-    );
-  }
-}
-
 /** `ONCOLIGHT_REOPEN_SIGNUP=1`: admission stays open to any device for this boot. */
 function reopenSignupRequested(env: NodeJS.ProcessEnv): boolean {
   return env.ONCOLIGHT_REOPEN_SIGNUP === "1";
@@ -123,13 +110,6 @@ function reportFailedRequest(error: unknown, res: ServerResponse, allowedOrigin:
  * returns a server wired to `handle`, not yet listening.
  * `ONCOLIGHT_ALLOWED_ORIGIN` sets CORS's one admitted origin. */
 export function boot(env: NodeJS.ProcessEnv = process.env): Server {
-  assertUnsealedBuildAcknowledged(env);
-
-  console.warn(
-    "oncolight-mediador: starting UNSEALED — no cryptographic envelope in this build. " +
-      "Do not deploy this build to a pilot.",
-  );
-
   const allowReopen = reopenSignupRequested(env);
   if (allowReopen) {
     console.warn(

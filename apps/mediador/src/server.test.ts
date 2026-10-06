@@ -9,32 +9,9 @@ const FOREIGN_ORIGIN = "https://replica.example.dev";
 
 // ONCOLIGHT_DB_PATH: ":memory:" keeps these tests off the real database file.
 
-describe("boot — the unsealed-build lock", () => {
-  it("refuses to start without ONCOLIGHT_INSECURE_DEV", () => {
-    expect(() => boot({})).toThrow(/ONCOLIGHT_INSECURE_DEV/);
-  });
-
-  it("refuses to start when the flag is set to anything other than the literal 1", () => {
-    expect(() => boot({ ONCOLIGHT_INSECURE_DEV: "true" })).toThrow(/ONCOLIGHT_INSECURE_DEV/);
-  });
-
-  it("starts once ONCOLIGHT_INSECURE_DEV=1 is set", () => {
-    const server = boot({ ONCOLIGHT_INSECURE_DEV: "1", ONCOLIGHT_DB_PATH: ":memory:" });
-
-    expect(server.listening).toBe(false);
-  });
-
-  it("says in the log that it is running unsealed", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-    boot({ ONCOLIGHT_INSECURE_DEV: "1", ONCOLIGHT_DB_PATH: ":memory:" });
-
-    const loggedUnsealed = warn.mock.calls.some(
-      ([message]) => typeof message === "string" && /unsealed/i.test(message),
-    );
-    warn.mockRestore();
-
-    expect(loggedUnsealed).toBe(true);
+describe("boot", () => {
+  it("boots with no acknowledgement variable set", () => {
+    expect(() => boot({ ONCOLIGHT_DB_PATH: ":memory:" })).not.toThrow();
   });
 });
 
@@ -82,7 +59,7 @@ describe("boot — ONCOLIGHT_REOPEN_SIGNUP", () => {
     }
   });
 
-  it("refuses anything other than the literal 1, matching ONCOLIGHT_INSECURE_DEV's own rule", async () => {
+  it("refuses anything other than the literal 1", async () => {
     const { server, port } = await bootListening({ ONCOLIGHT_REOPEN_SIGNUP: "true" });
     try {
       await fetch(`http://127.0.0.1:${port}/replicas`, {
@@ -120,14 +97,10 @@ describe("boot — ONCOLIGHT_REOPEN_SIGNUP", () => {
     }
   });
 
-  it("logs that reopening was requested, alongside the unsealed-build warning", () => {
+  it("logs that reopening was requested", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    boot({
-      ONCOLIGHT_INSECURE_DEV: "1",
-      ONCOLIGHT_DB_PATH: ":memory:",
-      ONCOLIGHT_REOPEN_SIGNUP: "1",
-    });
+    boot({ ONCOLIGHT_DB_PATH: ":memory:", ONCOLIGHT_REOPEN_SIGNUP: "1" });
 
     const loggedReopen = warn.mock.calls.some(
       ([message]) => typeof message === "string" && /REOPEN_SIGNUP/.test(message),
@@ -182,11 +155,7 @@ async function bootListening(extraEnv: NodeJS.ProcessEnv = {}): Promise<{
   server: Server;
   port: number;
 }> {
-  const server = boot({
-    ONCOLIGHT_INSECURE_DEV: "1",
-    ONCOLIGHT_DB_PATH: ":memory:",
-    ...extraEnv,
-  });
+  const server = boot({ ONCOLIGHT_DB_PATH: ":memory:", ...extraEnv });
   await new Promise<void>((resolve) => server.listen(0, resolve));
   return { server, port: (server.address() as AddressInfo).port };
 }
