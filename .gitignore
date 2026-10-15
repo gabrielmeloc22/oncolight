@@ -2,7 +2,7 @@ node_modules/
 dist/
 # Named explicitly too, same reasoning as apps/mediador/.data/ below: the
 # generic dist/ rule above already matches it, but this is the mediador's
-# own compiled, runnable server (Round E gave `build` a real emit), not a
+# own compiled, runnable server, not a
 # throwaway build artifact, and it must never be mistaken for tracked
 # source.
 apps/mediador/dist/

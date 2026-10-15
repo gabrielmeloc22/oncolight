@@ -1,30 +1,30 @@
-# OncoLight — multi-class-crdt
+# OncoLight (multi-class-crdt)
 
 Offline-first PWA for recording photobiomodulation therapy sessions for
-pediatric oral mucositis patients. `apps/replica` is the app itself (a
-browser client served by Vite); `apps/mediador` is the relay server
-devices publish operations to and pull from. See `arquitetura.md` for the
-full replication protocol.
+pediatric oral mucositis patients. `apps/replica` is the app itself, a
+browser client served by Vite. `apps/mediador` is the relay server devices
+publish operations to and pull from. See `arquitetura.md` for the full
+replication protocol.
 
 ## Running it locally
 
-One `.env` at the repo root configures both processes. Two terminals, run
+One `.env` at the repo root configures both processes. Run both terminals
 from the repo root.
 
-**Once, before either terminal:**
+Once, before either terminal:
 
 ```bash
 pnpm install
 cp .env.example .env
 ```
 
-`.env` (not `apps/replica/.env`) is where both processes read from —
+Both processes read that `.env`, not `apps/replica/.env`.
 `apps/replica/vite.config.ts` sets Vite's `envDir` to the repo root for
-exactly this reason. Vite loads it automatically; the mediador does not
-(it is a plain `node:http` process with no dotenv step of its own), so
-load it into the shell before starting the mediador.
+exactly this reason. Vite loads the file automatically. The mediador does
+not, because it is a plain `node:http` process with no dotenv step of its
+own, so load it into the shell first.
 
-**Terminal 1 — mediador** (the relay server):
+Terminal 1, the mediador:
 
 ```bash
 set -a; source .env; set +a
@@ -33,37 +33,45 @@ pnpm --filter @multi-class-crdt/mediador build
 node apps/mediador/dist/server.js
 ```
 
-(`better-sqlite3` opens a file, not a path — it does not create a missing
-parent directory itself, so `.data/` has to exist before the first run.)
+`better-sqlite3` opens a file and will not create a missing parent
+directory, so `.data/` has to exist before the first run.
 
-Opens a SQLite database at `ONCOLIGHT_DB_PATH`
-(`./apps/mediador/.data/oncolight.db` by default — gitignored, safe to
-delete) and listens on port 3000.
+The server opens a SQLite database at `ONCOLIGHT_DB_PATH` and listens on
+`ONCOLIGHT_PORT`. With the values copied from `.env.example` that is
+`./apps/mediador/.data/oncolight.db`, gitignored and safe to delete, on
+port 3000. Left unset, the code falls back to `/data/oncolight.db`, the
+volume path `apps/mediador/Dockerfile` mounts.
 
-**Terminal 2 — replica** (the app):
+Terminal 2, the replica:
 
 ```bash
 pnpm --filter @multi-class-crdt/replica dev
 ```
 
-Open the printed `http://localhost:5173`. First access has no device
-enrolled yet: the screen shown is enrolment, not login — it creates a
-password, generates the workspace's key, and registers this device with
-the mediador above before anything is saved.
+Open the printed `http://localhost:5173`. With no device enrolled yet the
+first screen is enrolment rather than login. It takes a name and a
+password, generates the workspace key, and registers this device with the
+mediador above before anything is saved. That screen also offers "Entrar
+com código", the path a device takes to join a workspace that already
+exists.
 
-**Two things to keep in mind:**
+## Device admission and encryption
 
-- **A second device registers by invitation.** The mediador locks a
-  workspace down after its first replica. To add another, the enrolled
-  device shows a single-use QR code, and the joining device scans it and
-  then enters a phrase spoken aloud by the person holding the first
-  device. Both are needed. The QR code carries the workspace key wrapped
-  under the phrase, so the phrase never travels over the network and a
-  leaked code alone admits nothing.
-- **Operations are sealed before they leave a device.** The mediador
-  stores and relays ciphertext it cannot read, and the key that opens it
-  never reaches the server. That key lives only in the sealed vault on
-  each enrolled device, so if every enrolled device is lost the records
-  cannot be recovered from the server alone. Keep a second device
-  enrolled. The sample data in this repo is synthetic; do not point this
-  at real patient data without a review of its own.
+**A second device is admitted by invitation.** Beyond the first,
+registration requires redeeming an admission grant, so the mediador
+answers 409 to an uninvited device. The enrolled device asks the mediador
+for a grant and shows it in a QR code. The joining device scans the code
+and types a phrase the holder of the first device speaks aloud. Both the
+workspace key and the grant inside the code are sealed under a key derived
+from that phrase, so the phrase never crosses the network and a
+photographed code admits nothing on its own. A grant is single use and
+expires ten minutes after it is issued.
+
+**Operations are sealed before they leave a device.** The mediador stores
+and relays ciphertext, and the key that opens it never reaches the server.
+Only `opId` travels in the clear, and the seal authenticates it, so
+relabelling a stored row invalidates that row. The key lives only in the
+password-sealed vault on each enrolled device, so if every enrolled device
+is lost the records cannot be recovered from the server alone. Keep a
+second device enrolled. The sample data in this repo is synthetic. Do not
+point this at real patient data without a review of its own.
