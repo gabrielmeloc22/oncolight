@@ -1,5 +1,5 @@
 import { pbkdf2Sync } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateKey, keyFromPhrase, openBytes, sealBytes, unwrapKey, wrapKey } from "./keys.js";
 
 // Fast, test-only cost — keyFromPhrase takes the real one as a parameter now, so the
@@ -90,5 +90,54 @@ describe("keyFromPhrase", () => {
 
     const expected = pbkdf2Sync("palavra-secreta", "sal-1", TEST_ITERATIONS, 32, "sha256");
     expect(raw).toEqual(new Uint8Array(expected));
+  });
+});
+
+/**
+ * A browser refuses `{ additionalData: undefined }` on an AES-GCM call with
+ * "AeadParams: additionalData: Not a BufferSource". Node accepts it, so the real
+ * runtime here cannot catch the difference and this stands in for the stricter
+ * contract. It shipped once: every inner seal took the no-AAD path, so nothing
+ * could sync in a browser while this suite stayed green.
+ */
+describe("under a browser's stricter AEAD rules", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function rejectValuelessAad(method: "encrypt" | "decrypt"): void {
+    const real = crypto.subtle[method].bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, method).mockImplementation((algo, key, data) => {
+      if (
+        typeof algo === "object" &&
+        "additionalData" in algo &&
+        (algo as AesGcmParams).additionalData === undefined
+      ) {
+        throw new TypeError(`AeadParams: additionalData: Not a BufferSource`);
+      }
+      return real(algo as AlgorithmIdentifier, key, data as BufferSource);
+    });
+  }
+
+  it("round-trips with no additional data", async () => {
+    rejectValuelessAad("encrypt");
+    rejectValuelessAad("decrypt");
+    const key = await generateKey();
+
+    const sealed = await sealBytes(new TextEncoder().encode("sem dados autenticados"), key);
+
+    expect(new TextDecoder().decode(await openBytes(sealed, key))).toBe("sem dados autenticados");
+  });
+
+  it("still binds additional data when there is some", async () => {
+    rejectValuelessAad("encrypt");
+    rejectValuelessAad("decrypt");
+    const key = await generateKey();
+    const aad = new TextEncoder().encode("op-1");
+
+    const sealed = await sealBytes(new TextEncoder().encode("corpo"), key, aad);
+
+    expect(new TextDecoder().decode(await openBytes(sealed, key, aad))).toBe("corpo");
+    await expect(openBytes(sealed, key)).rejects.toThrow();
   });
 });

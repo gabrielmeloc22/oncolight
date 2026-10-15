@@ -46,6 +46,17 @@ export async function unwrapKey(wrapped: string, under: CryptoKey): Promise<Cryp
 // Kept out of `./index.ts`'s re-exports — the package's public surface by convention, not
 // by enforcement. `additionalData` is authenticated but not encrypted: a mismatch at open
 // time fails the same way tampered ciphertext does.
+/**
+ * Omits `additionalData` entirely when there is none. Browsers reject the key
+ * present with an undefined value ("additionalData: Not a BufferSource");
+ * Node accepts it, so a test runtime cannot catch the difference.
+ */
+function aeadParams(nonce: Uint8Array<ArrayBuffer>, additionalData?: Uint8Array<ArrayBuffer>) {
+  return additionalData === undefined
+    ? { name: AES_GCM, iv: nonce }
+    : { name: AES_GCM, iv: nonce, additionalData };
+}
+
 export async function sealBytes(
   plaintext: Uint8Array<ArrayBuffer>,
   key: CryptoKey,
@@ -53,7 +64,7 @@ export async function sealBytes(
 ): Promise<string> {
   const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
   const ciphertext = new Uint8Array(
-    await crypto.subtle.encrypt({ name: AES_GCM, iv: nonce, additionalData }, key, plaintext),
+    await crypto.subtle.encrypt(aeadParams(nonce, additionalData), key, plaintext),
   );
   const out = new Uint8Array(nonce.length + ciphertext.length);
   out.set(nonce, 0);
@@ -79,7 +90,7 @@ export async function openBytes(
   const nonce = bytes.slice(0, NONCE_BYTES);
   const ciphertext = bytes.slice(NONCE_BYTES);
   return new Uint8Array(
-    await crypto.subtle.decrypt({ name: AES_GCM, iv: nonce, additionalData }, key, ciphertext),
+    await crypto.subtle.decrypt(aeadParams(nonce, additionalData), key, ciphertext),
   );
 }
 
