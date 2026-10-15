@@ -242,6 +242,9 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
         if (drafts.length === 0) return;
         let next = vv;
         const newOps: Op[] = [];
+        // One instant for the whole commit: these operations happened together,
+        // and reading the clock per draft would scatter them across milliseconds.
+        const at = now();
         for (const d of drafts) {
           next = bump(next, deps.replica);
           newOps.push({
@@ -250,7 +253,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
             actor: deps.actor,
             replica: deps.replica,
             vv: next,
-            at: now(),
+            at,
           } as Op);
         }
         await deps.store.append(newOps);

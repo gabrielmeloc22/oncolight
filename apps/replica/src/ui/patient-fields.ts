@@ -24,3 +24,9 @@ const LABELS: Record<string, string> = Object.fromEntries(
 export function patientFieldLabel(field: string): string {
   return LABELS[field] ?? field;
 }
+
+/** Form order, so several fields listed together read the way the form does. */
+export function patientFieldOrder(field: string): number {
+  const at = PATIENT_FORM_FIELDS.findIndex((f) => f.field === field);
+  return at === -1 ? PATIENT_FORM_FIELDS.length : at;
+}

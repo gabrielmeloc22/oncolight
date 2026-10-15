@@ -170,13 +170,13 @@ describe("patientProfile", () => {
 describe("a recorded death", () => {
   const ref = { kind: "patient", id: "p1" };
 
-  function replica(id: string) {
+  function replica(id: string, now: () => number = () => 1_000) {
     return createEngine({
       store: memoryStore(),
       schema: schemaOncoLight,
       actor: "ana" as never,
       replica: id as never,
-      now: () => 1_000,
+      now,
     });
   }
 
@@ -226,6 +226,60 @@ describe("a recorded death", () => {
     expect(trail.find((entry) => entry.amends === death.id)?.summary).toBe(
       "Retratação do registro de paciente: Óbito registrado no paciente errado.",
     );
+  });
+
+  it('names the field each entry changed, so the screen never says only "a field changed"', async () => {
+    const e = await replica("a");
+
+    await e.record.commit(
+      createPatient("p1", { name: "Ana", recordNumber: "0001", diagnosis: "LLA" }),
+    );
+
+    const trail = e.record.select(patientAudit("p1")).get();
+    expect(trail.map((entry) => entry.field).sort()).toEqual(["diagnosis", "name", "recordNumber"]);
+  });
+
+  it("marks one commit with one instant, which is what lets the screen fold it", async () => {
+    let tick = 0;
+    const e = await replica("a", () => ++tick);
+    await e.record.commit(createPatient("p1", { name: "Ana", diagnosis: "LLA" }));
+
+    await e.record.commit(updatePatient("p1", { city: "Recife" }));
+
+    const trail = e.record.select(patientAudit("p1")).get();
+    const instants = new Set(trail.map((entry) => entry.at));
+    expect(trail).toHaveLength(3);
+    expect(instants.size).toBe(2);
+  });
+
+  it("keeps every operation its own entry, so a divergence stays reachable by id", async () => {
+    const e = await replica("a");
+    await e.record.commit(createPatient("p1", { name: "Ana", diagnosis: "LLA" }));
+    const written = e.record
+      .history(ref)
+      .get()
+      .filter((o) => o.type === "attribute");
+
+    const trail = e.record.select(patientAudit("p1")).get();
+
+    for (const op of written) {
+      expect(trail.find((entry) => entry.opId === op.id)).toBeDefined();
+    }
+  });
+
+  it("leaves a status change without a field, since it is not a registration field", async () => {
+    const e = await replica("a");
+
+    await e.record.commit([
+      ...createPatient("p1", { name: "Ana" }),
+      ...changeStatus("p1", "in_treatment"),
+    ]);
+
+    const trail = e.record.select(patientAudit("p1")).get();
+    expect(
+      trail.find((entry) => entry.summary.includes("Situação clínica"))?.field,
+    ).toBeUndefined();
+    expect(trail.find((entry) => entry.field === "name")).toBeDefined();
   });
 
   it("is withdrawn by correcting the death entry, and the correction is on the audit trail", async () => {

@@ -422,6 +422,13 @@ export type AuditEntry = {
   /** set when this entry amends another; the UI nests it under its target */
   readonly amends?: OpId;
   readonly summary: string; // pt-BR, human readable
+  /**
+   * The registration field this entry changed. A raw key, not a label: the wording
+   * belongs to the screen that already names these on the form. Entries sharing an
+   * actor, device and instant came from one commit, which is how the screen folds
+   * them into one line without the trail losing an operation.
+   */
+  readonly field?: string;
 };
 
 const AUDIT_KIND_LABELS: Record<string, string> = {
@@ -486,6 +493,7 @@ export function patientAudit(patientId: string): Projection<AuditEntry[]> {
             retracted: retracted.has(op.id),
             summary: auditSummary(op),
             ...(op.type === "amendment" ? { amends: op.target } : {}),
+            ...(op.type === "attribute" && op.field !== "status" ? { field: op.field } : {}),
           }),
         )
         .sort(

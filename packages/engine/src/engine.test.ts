@@ -39,13 +39,13 @@ const sessionCountOfP1: Projection<number> = {
   fold: (ops) => eventsOf(ops, "session", "p1").length,
 };
 
-function engine(replica = "a", actor = "ana") {
+function engine(replica = "a", actor = "ana", now: () => number = () => 1_000) {
   return createEngine({
     store: memoryStore(),
     schema,
     actor: actor as never,
     replica: replica as never,
-    now: () => 1_000,
+    now,
   });
 }
 
@@ -65,6 +65,33 @@ describe("record.commit", () => {
       attribute(patient, "p1", "status", "in_treatment"),
     ]);
     expect(e.replication.export({}).map((o) => o.vv.a)).toEqual([1, 2]);
+  });
+
+  it("stamps one instant on the whole batch, since one commit happened once", async () => {
+    // A clock that advances on every read: if `at` were read per operation, these
+    // would differ, and anything grouping a commit back together would come apart.
+    let tick = 0;
+    const e = await engine("a", "ana", () => ++tick);
+
+    await e.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute(patient, "p1", "recordNumber", "0001"),
+      attribute(patient, "p1", "diagnosis", "LLA"),
+    ]);
+
+    const stamps = e.replication.export({}).map((o) => o.at);
+    expect(new Set(stamps).size).toBe(1);
+  });
+
+  it("stamps a later commit with a later instant", async () => {
+    let tick = 0;
+    const e = await engine("a", "ana", () => ++tick);
+
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    await e.record.commit([attribute(patient, "p1", "name", "Ana Beatriz")]);
+
+    const [first, second] = e.replication.export({});
+    expect(second?.at).toBeGreaterThan(first?.at ?? 0);
   });
 
   it("does nothing with an empty batch", async () => {

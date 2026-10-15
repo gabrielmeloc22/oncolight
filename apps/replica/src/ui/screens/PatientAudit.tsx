@@ -7,8 +7,49 @@ import {
 import { Link, useParams } from "react-router";
 import { useProjection } from "../../engine-context.js";
 import { BackLink } from "../BackLink.js";
+import { patientFieldLabel, patientFieldOrder } from "../patient-fields.js";
 
-type AuditNode = AuditEntry & { children: AuditNode[] };
+type AuditNode = AuditEntry & { children: AuditNode[]; alsoFields?: readonly string[] };
+
+/**
+ * One commit writes a registration field per operation, so filling a form in
+ * produces a run of entries that a person reads as one act. They are folded here
+ * and not in the projection: the trail has to keep every operation reachable by
+ * its own id, which a collapsed entry would lose. Anything retracted, amended, or
+ * carrying amendments of its own stays on its own line, because those are the
+ * entries this screen exists to show.
+ */
+function foldCommits(nodes: readonly AuditNode[]): AuditNode[] {
+  const out: AuditNode[] = [];
+  for (const node of nodes) {
+    const open = out[out.length - 1];
+    const foldable = node.field !== undefined && !node.retracted && node.children.length === 0;
+    const continues =
+      foldable &&
+      open !== undefined &&
+      open.field !== undefined &&
+      !open.retracted &&
+      open.children.length === 0 &&
+      open.at === node.at &&
+      open.actor === node.actor &&
+      open.replica === node.replica &&
+      open.kind === node.kind;
+    if (continues && open) {
+      out[out.length - 1] = { ...open, alsoFields: [...(open.alsoFields ?? []), node.field] };
+      continue;
+    }
+    out.push(node);
+  }
+  return out;
+}
+
+function fieldSummary(node: AuditNode): string {
+  const labels = [node.field, ...(node.alsoFields ?? [])]
+    .filter((f): f is string => f !== undefined)
+    .sort((a, b) => patientFieldOrder(a) - patientFieldOrder(b))
+    .map(patientFieldLabel);
+  return `Cadastro atualizado: ${labels.join(", ")}`;
+}
 
 /** Nests each amendment under the operation it amends. An orphaned amendment still surfaces as its own root, never dropped. */
 function buildTree(entries: readonly AuditEntry[]): AuditNode[] {
@@ -39,7 +80,7 @@ export function PatientAudit() {
 
   if (!patient) return <p className="p-6 text-text-muted">Paciente não encontrado.</p>;
 
-  const roots = buildTree(entries);
+  const roots = foldCommits(buildTree(entries));
 
   return (
     <div>
@@ -87,7 +128,7 @@ function AuditRow({ node, names }: { node: AuditNode; names: ReadonlyMap<string,
             node.retracted ? "text-text-muted line-through" : "text-text"
           }`}
         >
-          {node.summary}
+          {node.field !== undefined ? fieldSummary(node) : node.summary}
         </p>
         {/* Author and device together: makes replication legible — a person and a machine behind each entry. */}
         <p
