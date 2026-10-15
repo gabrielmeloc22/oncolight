@@ -349,20 +349,23 @@ describe("CORS — a browser on a different origin than the mediador", () => {
     try {
       // Content-Type: application/json makes this a "non-simple" request,
       // which browsers preflight.
-      const preflight = await fetch(`http://127.0.0.1:${port}/replicas`, {
+      // Every synced request carries a bearer token, and a browser withholds it
+      // unless the preflight lists the header. Node's fetch never preflights, so
+      // only asking for it here makes the allow-list testable at all.
+      const preflight = await fetch(`http://127.0.0.1:${port}/log?since=0`, {
         method: "OPTIONS",
         headers: {
           Origin: FOREIGN_ORIGIN,
-          "Access-Control-Request-Method": "POST",
-          "Access-Control-Request-Headers": "content-type",
+          "Access-Control-Request-Method": "GET",
+          "Access-Control-Request-Headers": "authorization, content-type",
         },
       });
       expect(preflight.status).toBe(204);
       expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe(FOREIGN_ORIGIN);
-      expect(preflight.headers.get("Access-Control-Allow-Methods")).toContain("POST");
-      expect(preflight.headers.get("Access-Control-Allow-Headers")?.toLowerCase()).toContain(
-        "content-type",
-      );
+      expect(preflight.headers.get("Access-Control-Allow-Methods")).toContain("GET");
+      const allowed = preflight.headers.get("Access-Control-Allow-Headers")?.toLowerCase();
+      expect(allowed).toContain("authorization");
+      expect(allowed).toContain("content-type");
 
       const registered = await fetch(`http://127.0.0.1:${port}/replicas`, {
         method: "POST",

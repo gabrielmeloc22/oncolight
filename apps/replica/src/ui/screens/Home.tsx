@@ -2,13 +2,9 @@ import { patientList, recentSessions } from "@multi-class-crdt/schema-oncolight"
 import { RefreshCw } from "lucide-react";
 import { Link } from "react-router";
 import { useProjection } from "../../engine-context.js";
+import { localIsoDay as isoDay } from "../../local-day.js";
 import { isActionableDivergence, useSyncState } from "../../sync-context.js";
 import { Logo } from "../Logo.js";
-
-/** ISO day, in the device's own timezone rather than UTC. */
-function isoDay(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 function relativeDay(date: string, today: string, yesterday: string): string {
   if (date === today) return "Hoje";

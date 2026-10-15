@@ -26,6 +26,7 @@ import {
   type Status,
   sessionDetail,
 } from "@multi-class-crdt/schema-oncolight";
+import { localIsoDay } from "../local-day.js";
 
 /** Every seeded patient's name carries this marker, so seeded data can never be mistaken for a real record. */
 export const DEMO_MARKER = "Demonstração";
@@ -34,7 +35,7 @@ export const DEMO_MARKER = "Demonstração";
 function daysAgo(n: number, from: Date): string {
   const d = new Date(from);
   d.setDate(d.getDate() - n);
-  return d.toISOString().slice(0, 10);
+  return localIsoDay(d);
 }
 
 function header(date: string, overrides: Partial<SessionPayload> = {}): SessionPayload {

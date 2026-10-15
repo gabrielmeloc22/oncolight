@@ -14,6 +14,7 @@ import { useNavigate, useParams } from "react-router";
 import { draftKey } from "../../drafts/store.js";
 import { useDraft } from "../../drafts/useDraft.js";
 import { useProjection, useRecord } from "../../engine-context.js";
+import { localIsoDay } from "../../local-day.js";
 import { BackLink } from "../BackLink.js";
 import { Chimes } from "./session/Chimes.js";
 import { GeneralSigns } from "./session/GeneralSigns.js";
@@ -27,7 +28,7 @@ import { Protocol } from "./session/Protocol.js";
 // Pre-fills today's date; the header is exempt from the filled-predicate, so this never affects what emits.
 function initialDraft(): SessionDraft {
   const draft = blankSessionDraft();
-  return { ...draft, header: { ...draft.header, date: new Date().toISOString().slice(0, 10) } };
+  return { ...draft, header: { ...draft.header, date: localIsoDay() } };
 }
 
 // No sessionId records a new session; with one, Salvar emits amendments, never a second session.

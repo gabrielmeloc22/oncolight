@@ -29,6 +29,25 @@ describe("openDb", () => {
       raw.close();
     });
 
+    it("still has the log, the replicas and the grants after a reopen", async () => {
+      // Every other test runs on ":memory:", where a table that never reaches disk
+      // behaves identically. Only a reopen can tell a durable table from a temporary one.
+      const dir = mkdtempSync(join(tmpdir(), "oncolight-mediador-"));
+      dirs.push(dir);
+      const dbPath = join(dir, "oncolight.db");
+
+      const first = openDb(dbPath);
+      first.append("op-1", "carga-1");
+      first.registerReplica("replica-a", "hash-a");
+      first.createGrant("grant-hash", Date.now() + 600_000);
+
+      const reopened = openDb(dbPath);
+
+      expect(reopened.since(0, 10)).toEqual([{ mark: 1, payload: "carga-1" }]);
+      expect(reopened.replicaForToken("hash-a")).toBe("replica-a");
+      expect(reopened.redeemGrant("grant-hash", Date.now()).ok).toBe(true);
+    });
+
     it("creates the database file at the given path", () => {
       const dir = mkdtempSync(join(tmpdir(), "oncolight-mediador-"));
       dirs.push(dir);
