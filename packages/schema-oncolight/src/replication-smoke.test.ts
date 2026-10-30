@@ -112,22 +112,22 @@ describe("replication smoke check", () => {
     await s.record.commit(amendSession(sessionId, recordedDetail, edited));
 
     // Second session recorded on the wrong patient, then retracted outright.
+    // Carries instruments on purpose: a session with only a header cannot tell a
+    // whole-session retraction apart from one that withdraws the header alone.
     const secondDrafts = recordSession("p1", {
       ...blankSessionDraft(),
       header: { ...blankSessionDraft().header, date: "2026-09-05" },
+      applications: [{ ...blankApplication(), site: "labio", doseJoules: "2" }],
     });
     await s.record.commit(secondDrafts);
     const secondSessionId = secondDrafts.find((d) => d.entity.kind === "session")?.entity.id;
     if (!secondSessionId) throw new Error("expected recordSession to emit a session event");
-    const secondSessionOp = s.replication
-      .export({})
-      .find((op) => op.entity.kind === "session" && op.entity.id === secondSessionId);
-    if (!secondSessionOp) throw new Error("expected the second session event to be in the log");
-    await s.record.commit([
-      amend({ kind: "session", id: secondSessionId }, "p1", secondSessionOp.id, {
-        retracts: { reason: "Sessão registrada no paciente errado." },
-      }),
-    ]);
+    const secondDetail = s.record.select(sessionDetail(secondSessionId)).get();
+    if (!secondDetail) throw new Error("expected the second session to be projectable");
+    expect(secondDetail.applications.length).toBe(1);
+    await s.record.commit(
+      retractSession(secondDetail, "Sessão registrada no paciente errado."),
+    );
 
     const ops = s.replication.export({});
     const t = await engine("aparelho-2");
@@ -193,9 +193,13 @@ describe("replication smoke check", () => {
     );
 
     const audit = t.record.select(patientAudit("p1")).get();
-    expect(audit.find((e) => e.opId === secondSessionOp.id)?.retracted).toBe(true);
-    // The retracted session's operation still exists in the target's log.
-    expect(t.replication.export({}).some((op) => op.id === secondSessionOp.id)).toBe(true);
+    // Every operation the retracted session owned, header and instrument alike:
+    // withdrawing only the header would hide the session while its application stood.
+    for (const op of [secondDetail.header, ...secondDetail.applications]) {
+      expect(audit.find((e) => e.opId === op.opId)?.retracted).toBe(true);
+      // Retracted, never removed: the operation is still in the target's log.
+      expect(t.replication.export({}).some((o) => o.id === op.opId)).toBe(true);
+    }
   });
 
   it("a retracted session converges, and a replica without the session has nothing to retract", async () => {
