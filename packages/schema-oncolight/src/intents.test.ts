@@ -18,9 +18,17 @@ import {
   draftFromSession,
   recordSession,
   retractDeath,
+  retractSession,
   type SessionDraft,
 } from "./intents.js";
-import { patientAudit, patientList, type SessionDetail } from "./projections.js";
+import {
+  patientAudit,
+  patientList,
+  type Recorded,
+  type SessionDetail,
+  sessionDetail,
+  sessionList,
+} from "./projections.js";
 import { schemaOncoLight } from "./schema.js";
 
 function eventsOfKind(ops: readonly OpDraft[], kind: string): EventDraft[] {
@@ -303,6 +311,122 @@ describe("retractDeath", () => {
 
   it("emits nothing when there is no standing death operation to retract", () => {
     expect(retractDeath("p1", "Registro equivocado.", [])).toEqual([]);
+  });
+});
+
+describe("retractSession", () => {
+  const WRONG_PATIENT = "Sessão registrada no paciente errado.";
+
+  // Fills one instrument of every kind a session can own, so a retraction that
+  // reached only the header would leave something standing.
+  function sessionOfEveryKind(): SessionDraft {
+    const base = blankSessionDraft();
+    return {
+      ...base,
+      header: { ...base.header, date: "2026-09-01", practitioner: "Marina" },
+      lesions: { ...base.lesions, mucositisGrade: 2 as const, description: "Úlcera em palato" },
+      applications: base.applications.map((a, i) =>
+        i === 0
+          ? {
+              ...a,
+              points: 4,
+              doseJoules: 2,
+              technique: "continuo" as const,
+              laser: "vermelho_660" as const,
+            }
+          : a,
+      ),
+      hematology: {
+        ...base.hematology,
+        values: { ...base.hematology.values, hemoglobina: { baseline: "11.5", postChemo: "" } },
+      },
+      photos: [
+        {
+          moment: "antes" as const,
+          contentHash: "hash-antes",
+          width: 100,
+          height: 200,
+          capturedAt: 1_700_000_000_000,
+        },
+      ],
+    };
+  }
+
+  async function recordedSession() {
+    const e = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "ana" as never,
+      replica: "a" as never,
+    });
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    const drafts = recordSession("p1", sessionOfEveryKind());
+    await e.record.commit(drafts);
+    const sessionId = drafts.find((d) => d.entity.kind === "session")?.entity.id;
+    if (!sessionId) throw new Error("expected recordSession to emit a session event");
+    const detail = e.record.select(sessionDetail(sessionId)).get();
+    if (!detail) throw new Error("expected the recorded session to resolve");
+    return { e, sessionId, detail };
+  }
+
+  function ownedBy(detail: SessionDetail): readonly Recorded<unknown>[] {
+    return [
+      detail.header,
+      ...detail.assessments,
+      ...detail.applications,
+      ...(detail.exam ? [detail.exam] : []),
+      ...detail.photos,
+    ];
+  }
+
+  it("takes the session out of the patient's list and out of its own detail", async () => {
+    const { e, sessionId, detail } = await recordedSession();
+    const listed = e.record.select(sessionList("p1")).get();
+    expect(listed.map((s) => s.id)).toEqual([sessionId]);
+
+    await e.record.commit(retractSession(detail, WRONG_PATIENT));
+
+    expect(e.record.select(sessionList("p1")).get()).toEqual([]);
+    expect(e.record.select(sessionDetail(sessionId)).get()).toBeUndefined();
+  });
+
+  it("retracts every operation the session owns, not only its header", async () => {
+    const { e, detail } = await recordedSession();
+    const owned = ownedBy(detail);
+    expect(new Set(owned.map((op) => op.entity.kind))).toEqual(
+      new Set(["session", "assessment", "application", "exam", "photo"]),
+    );
+
+    await e.record.commit(retractSession(detail, WRONG_PATIENT));
+
+    // Read through the audit, the one projection that keeps a retracted operation
+    // visible: every other projection hides it, which is how this bug would look fixed.
+    const audit = e.record.select(patientAudit("p1")).get();
+    for (const op of owned) {
+      expect(audit.find((entry) => entry.opId === op.opId)?.retracted).toBe(true);
+    }
+  });
+
+  it("puts the reason beside each original operation in the audit trail", async () => {
+    const { e, detail } = await recordedSession();
+    const owned = ownedBy(detail);
+
+    await e.record.commit(retractSession(detail, WRONG_PATIENT));
+
+    const audit = e.record.select(patientAudit("p1")).get();
+    for (const op of owned) {
+      expect(audit.find((entry) => entry.amends === op.opId)?.summary).toContain(WRONG_PATIENT);
+    }
+    expect(audit.find((entry) => entry.amends === detail.header.opId)?.summary).toBe(
+      "Retratação do registro de sessão: Sessão registrada no paciente errado.",
+    );
+  });
+
+  it("emits nothing for an empty or blank reason — no reason, no operation", async () => {
+    const { detail } = await recordedSession();
+
+    expect(retractSession(detail, "")).toEqual([]);
+    expect(retractSession(detail, "   ")).toEqual([]);
   });
 });
 

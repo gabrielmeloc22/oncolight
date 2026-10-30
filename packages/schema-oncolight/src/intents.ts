@@ -455,3 +455,25 @@ export function amendSession(
 
   return drafts;
 }
+
+/**
+ * Withdraws a whole session. Takes the projection rather than an id for the same
+ * reason `retractDeath` takes op ids: a draft is a pure function and cannot read the
+ * log to name the operations itself. Retracting the header alone would already hide
+ * the session from every projection while each child event still stood in the log and
+ * on the audit trail, so every operation the session owns is withdrawn.
+ */
+export function retractSession(detail: SessionDetail, reason: string): OpDraft[] {
+  const trimmed = reason.trim();
+  if (trimmed === "") return [];
+  const owned: readonly Recorded<unknown>[] = [
+    detail.header,
+    ...detail.assessments,
+    ...detail.applications,
+    ...(detail.exam ? [detail.exam] : []),
+    ...detail.photos,
+  ];
+  return owned.map((op) =>
+    amend(op.entity, detail.patientId, op.opId, { retracts: { reason: trimmed } }),
+  );
+}

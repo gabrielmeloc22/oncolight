@@ -7,6 +7,7 @@ import {
   changeStatus,
   createPatient,
   recordSession,
+  retractSession,
   type SessionDraft,
 } from "./intents.js";
 import {
@@ -195,6 +196,53 @@ describe("replication smoke check", () => {
     expect(audit.find((e) => e.opId === secondSessionOp.id)?.retracted).toBe(true);
     // The retracted session's operation still exists in the target's log.
     expect(t.replication.export({}).some((op) => op.id === secondSessionOp.id)).toBe(true);
+  });
+
+  it("a retracted session converges, and a replica without the session has nothing to retract", async () => {
+    const s = await engine("aparelho-1");
+    await s.record.commit(createPatient("p1", { name: "Ana Beatriz", recordNumber: "0001" }));
+
+    // Knows the patient, never received the session. Retracting needs the operations
+    // named, and only a replica that holds them can name them.
+    const t = await engine("aparelho-2");
+    await t.replication.import(s.replication.export({}));
+
+    const drafts = recordSession("p1", filledDraft());
+    await s.record.commit(drafts);
+    const sessionId = drafts.find((d) => d.entity.kind === "session")?.entity.id;
+    if (!sessionId) throw new Error("expected recordSession to emit a session event");
+    expect(t.record.select(sessionDetail(sessionId)).get()).toBeUndefined();
+
+    const detail = s.record.select(sessionDetail(sessionId)).get();
+    if (!detail) throw new Error("expected the recorded session to resolve");
+    const owned = [
+      detail.header,
+      ...detail.assessments,
+      ...detail.applications,
+      ...(detail.exam ? [detail.exam] : []),
+      ...detail.photos,
+    ];
+    await s.record.commit(retractSession(detail, "Sessão registrada no paciente errado."));
+
+    const result = await t.replication.import(s.replication.export({}));
+    expect(result.gaps).toEqual({});
+
+    expect(t.record.select(sessionDetail(sessionId)).get()).toBeUndefined();
+    expect(t.record.select(sessionList("p1")).get()).toEqual(
+      s.record.select(sessionList("p1")).get(),
+    );
+    expect(t.record.select(patientAudit("p1")).get()).toEqual(
+      s.record.select(patientAudit("p1")).get(),
+    );
+
+    // Nothing was deleted on the way: every withdrawn operation arrived, marked.
+    const audit = t.record.select(patientAudit("p1")).get();
+    for (const op of owned) {
+      expect(audit.find((entry) => entry.opId === op.opId)?.retracted).toBe(true);
+      expect(audit.find((entry) => entry.amends === op.opId)?.summary).toContain(
+        "Sessão registrada no paciente errado.",
+      );
+    }
   });
 
   // Same operations, permuted — replication promises no arrival order.
