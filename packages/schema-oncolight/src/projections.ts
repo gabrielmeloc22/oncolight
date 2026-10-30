@@ -78,6 +78,17 @@ function countSessions(ops: readonly Op[], patientId: string): number {
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 
+// Two people typing one child's details differ in case, accents and spacing, and
+// none of those makes it a different child. Used only to compare candidate keys.
+function matchKey(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 // UNRESOLVED means something was recorded but couldn't be parsed; never default
 // that to `in_treatment` the way a never-recorded status is.
 function statusOf(a: Record<string, unknown>): Status | "unresolved" {
@@ -204,7 +215,7 @@ export const duplicateCandidates: Projection<DuplicateCandidate[]> = {
     for (const field of fields) {
       const byValue = new Map<string, Found[]>();
       for (const entry of found) {
-        const value = text(entry.attributes[field]);
+        const value = matchKey(text(entry.attributes[field]));
         // A record with nothing recorded in this field matches nobody.
         if (value === "") continue;
         const sharing = byValue.get(value);
@@ -212,7 +223,7 @@ export const duplicateCandidates: Projection<DuplicateCandidate[]> = {
         else byValue.set(value, [entry]);
       }
 
-      for (const [value, sharing] of byValue) {
+      for (const sharing of byValue.values()) {
         for (const [i, left] of sharing.entries()) {
           for (const right of sharing.slice(i + 1)) {
             const key = pairKey(left.ref, right.ref);
@@ -225,7 +236,8 @@ export const duplicateCandidates: Projection<DuplicateCandidate[]> = {
               key,
               records: [left.record, right.record],
               matchedOn: field,
-              matchedValue: value,
+              // What was typed, not what was compared.
+              matchedValue: text(left.attributes[field]),
               disputed: disputed.length > 0,
             });
           }

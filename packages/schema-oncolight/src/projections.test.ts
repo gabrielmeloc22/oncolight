@@ -8,6 +8,7 @@ import {
   type OpDraft,
   type Projection,
   resolutionsOf,
+  type Schema,
 } from "@multi-class-crdt/engine";
 import { describe, expect, it } from "vitest";
 import { type Answered, UNANSWERED } from "./entities.js";
@@ -1115,6 +1116,69 @@ describe("duplicateCandidates", () => {
       ...createPatient("p2", { name: "Ana", recordNumber: "0002" }),
     ]);
     expect(project(duplicateCandidates)).toEqual([]);
+  });
+
+  it("pairs a candidate key that differs only by case and spacing, showing what was typed", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana", recordNumber: "AB-0001" }),
+      ...createPatient("p2", { name: "Ana M.", recordNumber: " ab-0001 " }),
+    ]);
+    expect(project(duplicateCandidates)).toEqual([
+      expect.objectContaining({ matchedOn: "recordNumber", matchedValue: "AB-0001" }),
+    ]);
+  });
+
+  // The declared keys are data, so a deployment may name more than one, and a key
+  // whose values are typed by hand is where accents start to matter.
+  describe("over a schema declaring two candidate keys", () => {
+    const twoKeys: Schema = {
+      entities: {
+        ...schemaOncoLight.entities,
+        patient: {
+          ...schemaOncoLight.entities.patient,
+          identity: { candidateKeys: ["recordNumber", "name"] },
+        },
+      },
+    } as Schema;
+
+    async function project<T>(p: Projection<T>, drafts: readonly OpDraft[]): Promise<T> {
+      const e = await createEngine({
+        store: memoryStore(),
+        schema: twoKeys,
+        actor: "ana" as never,
+        replica: "a" as never,
+        now: () => 1_000,
+      });
+      await e.record.commit(drafts);
+      return e.record.select(p).get();
+    }
+
+    it("pairs a name that differs only by its accents", async () => {
+      expect(
+        await project(duplicateCandidates, [
+          ...createPatient("p1", { name: "José Conceição", recordNumber: "0001" }),
+          ...createPatient("p2", { name: "Jose Conceicao", recordNumber: "0002" }),
+        ]),
+      ).toEqual([expect.objectContaining({ matchedOn: "name", matchedValue: "José Conceição" })]);
+    });
+
+    it("lists a pair matching on both keys once, naming the first key declared", async () => {
+      expect(
+        await project(duplicateCandidates, [
+          ...createPatient("p1", { name: "Ana", recordNumber: "0001" }),
+          ...createPatient("p2", { name: "ana", recordNumber: "0001" }),
+        ]),
+      ).toEqual([expect.objectContaining({ matchedOn: "recordNumber" })]);
+    });
+
+    it("still leaves two children who share neither key alone", async () => {
+      expect(
+        await project(duplicateCandidates, [
+          ...createPatient("p1", { name: "Ana", recordNumber: "0001" }),
+          ...createPatient("p2", { name: "Lucas", recordNumber: "0002" }),
+        ]),
+      ).toEqual([]);
+    });
   });
 
   it("pairs nobody with a record whose candidate key was never filled in", async () => {
