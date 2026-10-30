@@ -37,20 +37,24 @@ export type AmendmentDraft = EntityScope & {
   readonly payload: AmendmentBody;
 };
 
-export type FusionDraft = EntityScope & {
-  readonly type: "fusion";
-  /** `entity` is the entity that survives; `absorbs` is the one that ceases to exist. */
+export type IdentityVerdict = "same" | "distinct";
+
+/** The only operation pointing at two entities: a human's decision about whether they are one. */
+export type IdentityDraft = EntityScope & {
+  readonly type: "identity";
+  /** Under `"same"`, `entity` survives and `absorbs` folds into it; under `"distinct"`, the two are just the pair. */
   readonly absorbs: EntityRef;
+  readonly verdict: IdentityVerdict;
 };
 
-export type OpDraft = EventDraft | AttributeDraft | AmendmentDraft | FusionDraft;
+export type OpDraft = EventDraft | AttributeDraft | AmendmentDraft | IdentityDraft;
 
 export type EventOp = EventDraft & Stamp;
 export type AttributeOp = AttributeDraft & Stamp;
 export type AmendmentOp = AmendmentDraft & Stamp;
-export type FusionOp = FusionDraft & Stamp;
+export type IdentityOp = IdentityDraft & Stamp;
 
-export type Op = EventOp | AttributeOp | AmendmentOp | FusionOp;
+export type Op = EventOp | AttributeOp | AmendmentOp | IdentityOp;
 export type OpType = Op["type"];
 
 export function event(
@@ -79,8 +83,13 @@ export function amend(
   return { type: "amendment", entity, scope, target, payload };
 }
 
-export function fuse(entity: EntityRef, scope: Scope, absorbs: EntityRef): FusionDraft {
-  return { type: "fusion", entity, scope, absorbs };
+export function decideIdentity(
+  entity: EntityRef,
+  scope: Scope,
+  absorbs: EntityRef,
+  verdict: IdentityVerdict,
+): IdentityDraft {
+  return { type: "identity", entity, scope, absorbs, verdict };
 }
 
 export function isRetraction(op: AmendmentOp | AmendmentDraft): boolean {

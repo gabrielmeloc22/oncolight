@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createEngine, type Engine } from "./engine.js";
-import { amend, attribute, event, type Op } from "./op.js";
+import { WORKSPACE } from "./ids.js";
+import { amend, attribute, decideIdentity, event, type Op } from "./op.js";
 import { attributesOf, eventsOf, type Projection } from "./projection.js";
 import type { Schema } from "./schema.js";
 import { memoryStore } from "./store.js";
@@ -98,6 +99,21 @@ describe("record.commit", () => {
     const e = await engine();
     await e.record.commit([]);
     expect(e.replication.vv()).toEqual({});
+  });
+
+  it("carries an identity decision's verdict and both entities through the log", async () => {
+    const e = await engine();
+    await e.record.commit([
+      decideIdentity({ kind: "item", id: "a" }, WORKSPACE, { kind: "item", id: "b" }, "same"),
+    ]);
+    const [op] = e.replication.export({});
+    expect(op).toMatchObject({
+      type: "identity",
+      entity: { kind: "item", id: "a" },
+      absorbs: { kind: "item", id: "b" },
+      verdict: "same",
+      scope: WORKSPACE,
+    });
   });
 });
 

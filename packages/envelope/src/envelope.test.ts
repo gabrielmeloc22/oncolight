@@ -1,4 +1,4 @@
-import type { Op } from "@multi-class-crdt/engine";
+import type { IdentityVerdict, Op } from "@multi-class-crdt/engine";
 import fc from "fast-check";
 import { expect, it } from "vitest";
 import { open, seal } from "./envelope.js";
@@ -87,8 +87,9 @@ function arbitraryOp(): fc.Arbitrary<Op> {
       ),
     }),
     fc.record({
-      type: fc.constant<"fusion">("fusion"),
+      type: fc.constant<"identity">("identity"),
       absorbs: fc.record({ kind: fc.string({ minLength: 1 }), id: fc.string({ minLength: 1 }) }),
+      verdict: fc.constantFrom<IdentityVerdict>("same", "distinct"),
     }),
   );
 

@@ -458,8 +458,10 @@ function auditSummary(op: Op): string {
       return "retracts" in op.payload
         ? `Retratação do registro de ${label}: ${op.payload.retracts.reason}`
         : `Correção do registro de ${label}`;
-    case "fusion":
-      return `Registro de ${label} unificado com outro registro`;
+    case "identity":
+      return op.verdict === "same"
+        ? `Registro de ${label} unificado com outro registro`
+        : `Registro de ${label} confirmado como distinto de outro registro`;
   }
 }
 
