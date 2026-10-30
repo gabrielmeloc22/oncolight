@@ -3,6 +3,7 @@ import {
   type AmendmentBody,
   type AmendmentOp,
   type AttributeOp,
+  absorptionsOf,
   attributesOf,
   correctionConflicts,
   type EntityRef,
@@ -11,10 +12,13 @@ import {
   eventsOf,
   fieldClassOf,
   groupByScope,
+  identityOf,
+  identityPairs,
   type Op,
   type OpId,
   type OpType,
   type Projection,
+  pairKey,
   type ReplicaId,
   resolutionsOf,
   resolveState,
@@ -87,27 +91,153 @@ function hasStatusContradiction(ops: readonly Op[], ref: EntityRef, schema: Sche
   return r !== undefined && !("unresolved" in r) && r.concurrent.length > 0;
 }
 
+type Scoped = { readonly ref: EntityRef; readonly bucket: readonly Op[] };
+
+/**
+ * Every patient in the log beside its own scope's operations. A patient's scope is
+ * its own id, so an operation naming a patient from any other scope — an identity
+ * decision, which lands in the workspace — is no second patient to project.
+ * Grouping once also turns a whole-log fold from O(patients x log) into O(log).
+ */
+function patientsByScope(ops: readonly Op[]): Scoped[] {
+  const out: Scoped[] = [];
+  for (const [scope, bucket] of groupByScope(ops)) {
+    for (const ref of entitiesOf(bucket, "patient")) {
+      if (ref.id === scope) out.push({ ref, bucket });
+    }
+  }
+  return out;
+}
+
+function summaryOf(ops: readonly Op[], ref: EntityRef, a: Record<string, unknown>): PatientSummary {
+  return {
+    id: ref.id,
+    name: text(a.name),
+    diagnosis: text(a.diagnosis),
+    birthDate: text(a.birthDate),
+    status: statusOf(a),
+    sessions: countSessions(ops, ref.id),
+  };
+}
+
+/** Patient id of a record another patient's record absorbs, to the id of the record it folds into. */
+function absorbedPatients(ops: readonly Op[]): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  for (const { absorbed, survivor } of absorptionsOf(identityPairs(ops))) {
+    if (absorbed.kind === "patient") out.set(absorbed.id, survivor.id);
+  }
+  return out;
+}
+
 export const patientList: Projection<PatientSummary[]> = {
   name: "patientList",
   fold(ops, schema) {
-    // Whole-log by design (every patient, not one), but every op about a patient
-    // carries that patient's id as its scope, so grouping once still turns this
-    // from O(patients x log) into O(log).
-    const patients = [...groupByScope(ops).values()].flatMap((bucket) =>
-      entitiesOf(bucket, "patient").map((ref) => {
-        const a = attributesOf(bucket, ref, schema);
-        return {
-          id: ref.id,
-          name: text(a.name),
-          diagnosis: text(a.diagnosis),
-          birthDate: text(a.birthDate),
-          status: statusOf(a),
-          sessions: countSessions(bucket, ref.id),
-        };
-      }),
-    );
+    // A record folded into another is reached through the survivor, never listed beside it.
+    const absorbed = absorbedPatients(ops);
+    const patients = patientsByScope(ops)
+      .filter(({ ref }) => !absorbed.has(ref.id))
+      .map(({ ref, bucket }) => summaryOf(bucket, ref, attributesOf(bucket, ref, schema)));
     return patients.sort(
       (x, y) => x.name.localeCompare(y.name, "pt-BR") || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0),
+    );
+  },
+};
+
+/** Absorbed patient id -> the id of the record it folds into. */
+export const patientIdentities: Projection<ReadonlyMap<string, string>> = {
+  name: "patientIdentities",
+  fold: absorbedPatients,
+};
+
+export type DuplicateRecord = PatientSummary & {
+  readonly recordNumber: string;
+  readonly city: string;
+};
+
+export type DuplicateCandidate = {
+  /** Stable across replicas; the review screen keys its rows on it. */
+  readonly key: string;
+  /** Canonical order, so both devices put the same record on the left. */
+  readonly records: readonly [DuplicateRecord, DuplicateRecord];
+  /** The identity field the two records share, as the schema declares it. */
+  readonly matchedOn: string;
+  readonly matchedValue: string;
+  /** Two people already decided this pair differently, neither knowing the other. */
+  readonly disputed: boolean;
+};
+
+type Found = {
+  readonly ref: EntityRef;
+  readonly record: DuplicateRecord;
+  readonly attributes: Record<string, unknown>;
+};
+
+/**
+ * Pairs of patient records the schema's candidate keys say might be one child, minus
+ * every pair a human already settled. A pair two people settled differently stays,
+ * flagged: it is exactly what has to reach a human again.
+ */
+export const duplicateCandidates: Projection<DuplicateCandidate[]> = {
+  name: "duplicateCandidates",
+  fold(ops, schema) {
+    const fields = identityOf(schema, "patient") ?? [];
+    if (fields.length === 0) return [];
+
+    const found: Found[] = patientsByScope(ops).map(({ ref, bucket }) => {
+      const attributes = attributesOf(bucket, ref, schema);
+      return {
+        ref,
+        attributes,
+        record: {
+          ...summaryOf(bucket, ref, attributes),
+          recordNumber: text(attributes.recordNumber),
+          city: text(attributes.city),
+        },
+      };
+    });
+    // Sorted by id, so every pair built below is already in the order `pairKey` keys it.
+    found.sort((x, y) => (x.ref.id < y.ref.id ? -1 : x.ref.id > y.ref.id ? 1 : 0));
+
+    const settled = new Map(identityPairs(ops).map((pair) => [pair.key, pair]));
+    const candidates: DuplicateCandidate[] = [];
+    const listed = new Set<string>();
+    for (const field of fields) {
+      const byValue = new Map<string, Found[]>();
+      for (const entry of found) {
+        const value = text(entry.attributes[field]);
+        // A record with nothing recorded in this field matches nobody.
+        if (value === "") continue;
+        const sharing = byValue.get(value);
+        if (sharing) sharing.push(entry);
+        else byValue.set(value, [entry]);
+      }
+
+      for (const [value, sharing] of byValue) {
+        for (const [i, left] of sharing.entries()) {
+          for (const right of sharing.slice(i + 1)) {
+            const key = pairKey(left.ref, right.ref);
+            // Two records can share more than one candidate key; one row covers them.
+            if (listed.has(key)) continue;
+            const disputed = settled.get(key)?.disputed ?? [];
+            if (settled.has(key) && disputed.length === 0) continue;
+            listed.add(key);
+            candidates.push({
+              key,
+              records: [left.record, right.record],
+              matchedOn: field,
+              matchedValue: value,
+              disputed: disputed.length > 0,
+            });
+          }
+        }
+      }
+    }
+
+    return candidates.sort(
+      (x, y) =>
+        x.records[0].name.localeCompare(y.records[0].name, "pt-BR") ||
+        x.records[1].name.localeCompare(y.records[1].name, "pt-BR") ||
+        (x.key < y.key ? -1 : x.key > y.key ? 1 : 0),
     );
   },
 };
@@ -123,19 +253,15 @@ export type RecentSession = {
 export const recentSessions: Projection<RecentSession[]> = {
   name: "recentSessions",
   fold(ops, schema) {
-    // Whole-log by design (every patient, not one), but a session's scope is its own
-    // patient's id, so grouping once replaces a per-patient scan of the whole log.
-    const sessions = [...groupByScope(ops).values()].flatMap((bucket) =>
-      entitiesOf(bucket, "patient").flatMap((ref) => {
-        const name = text(attributesOf(bucket, ref, schema).name);
-        return eventsOf(bucket, "session", ref.id).map((session) => ({
-          id: session.entity.id,
-          patientId: ref.id,
-          patientName: name,
-          date: text((session.payload as unknown as SessionPayload).date),
-        }));
-      }),
-    );
+    const sessions = patientsByScope(ops).flatMap(({ ref, bucket }) => {
+      const name = text(attributesOf(bucket, ref, schema).name);
+      return eventsOf(bucket, "session", ref.id).map((session) => ({
+        id: session.entity.id,
+        patientId: ref.id,
+        patientName: name,
+        date: text((session.payload as unknown as SessionPayload).date),
+      }));
+    });
     return sessions.sort(
       (x, y) => y.date.localeCompare(x.date) || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0),
     );

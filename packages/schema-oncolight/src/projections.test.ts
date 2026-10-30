@@ -15,6 +15,8 @@ import { OAG_CATEGORIES } from "./instruments.js";
 import {
   changeStatus,
   createPatient,
+  decideDistinctPatients,
+  decideSamePatient,
   registerActor,
   retractDeath,
   updatePatient,
@@ -24,8 +26,10 @@ import {
   ageAt,
   deathRetraction,
   divergenceReview,
+  duplicateCandidates,
   oagTotal,
   patientAudit,
+  patientIdentities,
   patientList,
   patientProfile,
   recentSessions,
@@ -721,8 +725,12 @@ function foldsTheSameInAnyOrder<T>(projection: Projection<T>, ops: readonly Op[]
 describe("folds over the operation set", () => {
   async function logWithEveryOrderingHazard() {
     const e = await engine();
-    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
-    await e.record.commit(createPatient("p2", { name: "Ana Beatriz" }));
+    // One shared prontuário across three records, and a decision naming the larger
+    // id as survivor, so the duplicate and identity folds both have work to do.
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz", recordNumber: "0001" }));
+    await e.record.commit(createPatient("p2", { name: "Ana Beatriz", recordNumber: "0001" }));
+    await e.record.commit(createPatient("p3", { name: "Ana Beatriz", recordNumber: "0001" }));
+    await e.record.commit(decideSamePatient("p3", "p2"));
     await e.record.commit([
       event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-03" }),
       event({ kind: "session", id: "s2" }, "p1", { date: "2026-09-01" }),
@@ -765,6 +773,25 @@ describe("folds over the operation set", () => {
     foldsTheSameInAnyOrder(sessionDetail("s1"), ops);
     foldsTheSameInAnyOrder(patientAudit("p1"), ops);
     foldsTheSameInAnyOrder(divergenceReview, ops);
+    foldsTheSameInAnyOrder(duplicateCandidates, ops);
+    foldsTheSameInAnyOrder(patientIdentities, ops);
+  });
+
+  it("reads the hazardous log as one surviving record and the pairs still open", async () => {
+    const e = await logWithEveryOrderingHazard();
+    expect(
+      e.record
+        .select(patientList)
+        .get()
+        .map((p) => p.id),
+    ).toEqual(["p1", "p2"]);
+    expect([...e.record.select(patientIdentities).get()]).toEqual([["p3", "p2"]]);
+    expect(
+      e.record
+        .select(duplicateCandidates)
+        .get()
+        .map((c) => c.key),
+    ).toEqual(["patient/p1|patient/p2", "patient/p1|patient/p3"]);
   });
 
   it("sorts sessions by clinical date and settles a laser tie the same way every time", async () => {
@@ -1034,5 +1061,184 @@ describe("recentSessions", () => {
         .get()
         .map((s) => s.id),
     ).toEqual(forward);
+  });
+});
+
+describe("duplicateCandidates", () => {
+  function engineAs(actor: string, replica: string) {
+    return createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: actor as never,
+      replica: replica as never,
+      now: () => 1_000,
+    });
+  }
+
+  // Two engines that never saw each other's decision about the same pair.
+  async function concurrentVerdicts(onA: readonly OpDraft[], onB: readonly OpDraft[]) {
+    const a = await engineAs("ana", "aparelho-1");
+    await a.record.commit([
+      ...createPatient("p1", { name: "Ana", recordNumber: "0001" }),
+      ...createPatient("p2", { name: "Ana M.", recordNumber: "0001" }),
+    ]);
+    const b = await engineAs("bruna", "aparelho-2");
+    await b.replication.import(a.replication.export({}));
+    await a.record.commit(onA);
+    await b.record.commit(onB);
+    await a.replication.import(b.replication.export(a.replication.vv()));
+    return a;
+  }
+
+  it("pairs two records that share the schema's candidate key", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana", recordNumber: "0001", city: "Recife" }),
+      ...createPatient("p2", { name: "Ana M.", recordNumber: "0001", city: "Olinda" }),
+    ]);
+    expect(project(duplicateCandidates)).toEqual([
+      {
+        key: "patient/p1|patient/p2",
+        matchedOn: "recordNumber",
+        matchedValue: "0001",
+        disputed: false,
+        records: [
+          expect.objectContaining({ id: "p1", name: "Ana", city: "Recife" }),
+          expect.objectContaining({ id: "p2", name: "Ana M.", city: "Olinda" }),
+        ],
+      },
+    ]);
+  });
+
+  it("leaves two records with different candidate keys alone", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana", recordNumber: "0001" }),
+      ...createPatient("p2", { name: "Ana", recordNumber: "0002" }),
+    ]);
+    expect(project(duplicateCandidates)).toEqual([]);
+  });
+
+  it("pairs nobody with a record whose candidate key was never filled in", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana" }),
+      ...createPatient("p2", { name: "Ana" }),
+    ]);
+    expect(project(duplicateCandidates)).toEqual([]);
+  });
+
+  it("drops a pair a human already judged the same child", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana", recordNumber: "0001" }),
+      ...createPatient("p2", { name: "Ana M.", recordNumber: "0001" }),
+      ...decideSamePatient("p1", "p2"),
+    ]);
+    expect(project(duplicateCandidates)).toEqual([]);
+  });
+
+  it("drops a pair a human already judged different children", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana", recordNumber: "0001" }),
+      ...createPatient("p2", { name: "Ana M.", recordNumber: "0001" }),
+      ...decideDistinctPatients("p1", "p2"),
+    ]);
+    expect(project(duplicateCandidates)).toEqual([]);
+  });
+
+  it("keeps a pair two people judged differently, flagged as disputed", async () => {
+    const e = await concurrentVerdicts(
+      decideSamePatient("p1", "p2"),
+      decideDistinctPatients("p1", "p2"),
+    );
+    expect(e.record.select(duplicateCandidates).get()).toMatchObject([
+      { key: "patient/p1|patient/p2", disputed: true },
+    ]);
+  });
+
+  it("drops a pair two people judged the same, however each named the survivor", async () => {
+    const e = await concurrentVerdicts(
+      decideSamePatient("p1", "p2"),
+      decideSamePatient("p2", "p1"),
+    );
+    expect(e.record.select(duplicateCandidates).get()).toEqual([]);
+  });
+
+  it("lists every pair among three records sharing one candidate key", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana", recordNumber: "0001" }),
+      ...createPatient("p2", { name: "Ana", recordNumber: "0001" }),
+      ...createPatient("p3", { name: "Ana", recordNumber: "0001" }),
+    ]);
+    expect(project(duplicateCandidates).map((c) => c.key)).toEqual([
+      "patient/p1|patient/p2",
+      "patient/p1|patient/p3",
+      "patient/p2|patient/p3",
+    ]);
+  });
+});
+
+describe("patientIdentities", () => {
+  it("maps nothing while no decision has been recorded", async () => {
+    const { project } = await engineWith(createPatient("p1", { name: "Ana" }));
+    expect([...project(patientIdentities)]).toEqual([]);
+  });
+
+  it("maps the absorbed record to the survivor, whichever one was named", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana" }),
+      ...createPatient("p2", { name: "Ana M." }),
+      ...decideSamePatient("p2", "p1"),
+    ]);
+    expect([...project(patientIdentities)]).toEqual([["p2", "p1"]]);
+  });
+
+  it("maps a whole chain of records onto one survivor", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana" }),
+      ...createPatient("p2", { name: "Ana M." }),
+      ...createPatient("p3", { name: "Ana Maria" }),
+      ...decideSamePatient("p3", "p2"),
+      ...decideSamePatient("p2", "p1"),
+    ]);
+    expect([...project(patientIdentities)]).toEqual([
+      ["p2", "p1"],
+      ["p3", "p1"],
+    ]);
+  });
+
+  it("maps nothing for records judged different children", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana" }),
+      ...createPatient("p2", { name: "Ana M." }),
+      ...decideDistinctPatients("p1", "p2"),
+    ]);
+    expect([...project(patientIdentities)]).toEqual([]);
+  });
+});
+
+describe("patientList and an absorbed record", () => {
+  it("lists only the survivor once two records are judged the same child", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana" }),
+      ...createPatient("p2", { name: "Ana M." }),
+      ...decideSamePatient("p2", "p1"),
+    ]);
+    expect(project(patientList).map((p) => p.id)).toEqual(["p1"]);
+  });
+
+  it("lists both again once a later decision calls them different children", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana" }),
+      ...createPatient("p2", { name: "Ana M." }),
+      ...decideSamePatient("p2", "p1"),
+      ...decideDistinctPatients("p1", "p2"),
+    ]);
+    expect(project(patientList).map((p) => p.id)).toEqual(["p1", "p2"]);
+  });
+
+  it("keeps listing both while the pair is still only a candidate", async () => {
+    const { project } = await engineWith([
+      ...createPatient("p1", { name: "Ana", recordNumber: "0001" }),
+      ...createPatient("p2", { name: "Ana M.", recordNumber: "0001" }),
+    ]);
+    expect(project(patientList).map((p) => p.id)).toEqual(["p1", "p2"]);
   });
 });

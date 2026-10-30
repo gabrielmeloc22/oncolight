@@ -24,7 +24,9 @@ import {
 } from "./intents.js";
 import {
   divergenceReview,
+  duplicateCandidates,
   patientAudit,
+  patientIdentities,
   patientList,
   patientProfile,
   recentSessions,
@@ -228,6 +230,8 @@ function allProjections(ops: readonly Op[]): Projection<unknown>[] {
     patientList,
     recentSessions,
     divergenceReview,
+    duplicateCandidates,
+    patientIdentities,
     ...patients.map(patientProfile),
     ...patients.map(sessionList),
     ...patients.map(patientAudit),

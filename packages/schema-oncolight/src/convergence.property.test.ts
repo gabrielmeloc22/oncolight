@@ -21,7 +21,9 @@ import {
   recordSession,
 } from "./intents.js";
 import {
+  duplicateCandidates,
   patientAudit,
+  patientIdentities,
   patientList,
   patientProfile,
   recentSessions,
@@ -398,11 +400,13 @@ function sessionsIn(ops: readonly Op[]): readonly string[] {
   return [...ids].sort();
 }
 
-// All six projections this app reads — leaving one out would hide an order-dependent fold.
+// Every projection this app reads — leaving one out would hide an order-dependent fold.
 function snapshot(e: Engine, patients: readonly string[], sessions: readonly string[]): unknown {
   return {
     patientList: e.record.select(patientList).get(),
     recentSessions: e.record.select(recentSessions).get(),
+    duplicateCandidates: e.record.select(duplicateCandidates).get(),
+    patientIdentities: e.record.select(patientIdentities).get(),
     patientProfile: patients.map((p) => e.record.select(patientProfile(p)).get()),
     sessionList: patients.map((p) => e.record.select(sessionList(p)).get()),
     sessionDetail: sessions.map((s) => e.record.select(sessionDetail(s)).get()),

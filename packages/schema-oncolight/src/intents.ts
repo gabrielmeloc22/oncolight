@@ -1,6 +1,7 @@
 import {
   amend,
   attribute,
+  decideIdentity,
   event,
   newOpId,
   type OpDraft,
@@ -69,6 +70,18 @@ export function distributeKey(patientId: string, wrapped: string): OpDraft[] {
 // landing in a patient's bucket would surface it on that patient's audit trail.
 export function registerActor(actorId: string, name: string): OpDraft[] {
   return [attribute({ kind: "actor", id: actorId }, WORKSPACE, "name", name)];
+}
+
+// Reserved scope, not either patient's: the decision is about two records at once,
+// and a device must honour it without holding both patients' content keys.
+// Which record survives is derived from the pair, so naming the wrong one here
+// costs nothing.
+export function decideSamePatient(survivorId: string, absorbedId: string): OpDraft[] {
+  return [decideIdentity(ref(survivorId), WORKSPACE, ref(absorbedId), "same")];
+}
+
+export function decideDistinctPatients(oneId: string, otherId: string): OpDraft[] {
+  return [decideIdentity(ref(oneId), WORKSPACE, ref(otherId), "distinct")];
 }
 
 export type SessionDraft = {
