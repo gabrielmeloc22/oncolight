@@ -181,13 +181,26 @@ describe("absorptionsOf", () => {
     ).toEqual({});
   });
 
-  it("still absorbs a disputed pair, so a pending dispute never leaves the fold undefined", () => {
-    // The tiebreak takes the highest replica id, so `same` is the standing verdict here.
+  it("absorbs nothing while a pair is disputed, so neither entity vanishes on a tiebreak", () => {
+    // The tiebreak takes the highest replica id, so `same` stands as the verdict.
+    // Absorbing on it would hide `y` because of the id, settling what two people
+    // disagree about rather than putting it in front of them.
     const ops = [
       decided("o1", "a", { a: 1 }, "x", "y", "distinct"),
       decided("o2", "b", { b: 1 }, "x", "y", "same"),
     ];
+    expect(identityPairs(ops)[0]?.verdict).toBe("same");
     expect(identityPairs(ops)[0]?.disputed).toHaveLength(2);
+    expect(absorbedBy(ops)).toEqual({});
+  });
+
+  it("absorbs once a decision made knowing both sides settles a dispute as the same", () => {
+    const ops = [
+      decided("o1", "a", { a: 1 }, "x", "y", "distinct"),
+      decided("o2", "b", { b: 1 }, "x", "y", "same"),
+      decided("o3", "a", { a: 2, b: 1 }, "x", "y", "same"),
+    ];
+    expect(identityPairs(ops)[0]?.disputed).toEqual([]);
     expect(absorbedBy(ops)).toEqual({ y: "x" });
   });
 });

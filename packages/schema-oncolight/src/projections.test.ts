@@ -1241,4 +1241,41 @@ describe("patientList and an absorbed record", () => {
     ]);
     expect(project(patientList).map((p) => p.id)).toEqual(["p1", "p2"]);
   });
+
+  it("keeps listing both while two people disagree about whether they are one child", async () => {
+    const a = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "ana" as never,
+      replica: "aparelho-1" as never,
+      now: () => 1_000,
+    });
+    await a.record.commit([
+      ...createPatient("p1", { name: "Ana", recordNumber: "0001" }),
+      ...createPatient("p2", { name: "Ana M.", recordNumber: "0001" }),
+    ]);
+    const b = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "bruna" as never,
+      replica: "aparelho-2" as never,
+      now: () => 1_000,
+    });
+    await b.replication.import(a.replication.export({}));
+    await a.record.commit(decideDistinctPatients("p1", "p2"));
+    await b.record.commit(decideSamePatient("p2", "p1"));
+    await a.replication.import(b.replication.export(a.replication.vv()));
+
+    // Hiding p2 here would settle the disagreement by replica id instead of
+    // putting it in front of a person, and a nurse would stop finding the child.
+    expect(
+      a.record
+        .select(patientList)
+        .get()
+        .map((p) => p.id),
+    ).toEqual(["p1", "p2"]);
+    expect(a.record.select(duplicateCandidates).get()).toEqual([
+      expect.objectContaining({ disputed: true }),
+    ]);
+  });
 });

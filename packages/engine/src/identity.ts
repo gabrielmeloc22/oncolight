@@ -64,11 +64,15 @@ export type Absorption = {
  * One entry per entity another absorbs, ordered by the absorbed entity's key.
  * Pairs judged the same join one component whose smallest key survives, so two
  * replicas that named different survivors still converge on the same one.
+ *
+ * A disputed pair absorbs nothing. Absorbing one would hide an entity because a
+ * tiebreak went one way, which decides the disagreement instead of escalating
+ * it; both sides stay visible until a decision dominates.
  */
 export function absorptionsOf(pairs: readonly IdentityPair[]): readonly Absorption[] {
   const refs = new Map<string, EntityRef>();
   const parent = new Map<string, string>();
-  const same = pairs.filter((pair) => pair.verdict === "same");
+  const same = pairs.filter((pair) => pair.verdict === "same" && pair.disputed.length === 0);
   for (const pair of same) {
     for (const entity of pair.entities) {
       const key = entityKey(entity);
