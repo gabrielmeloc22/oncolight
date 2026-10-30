@@ -5,11 +5,17 @@ import {
   type CorrectionDivergence,
   type DivergenceCandidate,
   type DivergenceReviewRow,
+  type DuplicateCandidate,
+  type DuplicateRecord,
+  decideDistinctPatients,
+  decideSamePatient,
   divergenceReview,
+  duplicateCandidates,
   updatePatient,
   type ValueDivergence,
 } from "@multi-class-crdt/schema-oncolight";
 import { useState } from "react";
+import { Link } from "react-router";
 import { useProjection, useRecord } from "../../engine-context.js";
 import { thisReplicaId } from "../../identity.js";
 import { BackLink } from "../BackLink.js";
@@ -29,6 +35,17 @@ const EMPTY_VALUE = "—";
 const CORRECTION_EXPLANATION =
   "Duas pessoas corrigiram o mesmo registro de formas diferentes. Escolha qual correção " +
   "deve valer — a outra continua visível no histórico do paciente.";
+
+const DUPLICATE_EXPLANATION =
+  "Estes cadastros coincidem num dado que identifica a criança. Compare os dois e diga se " +
+  "são a mesma criança. Nada é apagado: as sessões continuam no cadastro em que foram " +
+  "registradas, e a decisão pode ser revista depois.";
+
+// Deciding again clears it because the new decision is written with causal knowledge
+// of both earlier ones, exactly as keeping a value candidate clears a value divergence.
+const DUPLICATE_DISPUTED =
+  "Duas pessoas decidiram este par de formas diferentes, sem ter visto a decisão da outra. " +
+  "Decidir de novo aqui encerra a divergência.";
 
 function formatWhen(at: number): string {
   return new Date(at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
@@ -62,6 +79,7 @@ function groupByPatient(rows: readonly DivergenceReviewRow[]): PatientGroup[] {
 
 export function DivergenceReview() {
   const rows = useProjection(divergenceReview);
+  const candidates = useProjection(duplicateCandidates);
   const groups = groupByPatient(rows);
 
   return (
@@ -70,6 +88,18 @@ export function DivergenceReview() {
         <BackLink to="/sync" label="Voltar para a sincronização" onBrand />
         <h1 className="font-display text-2xl">Divergências</h1>
       </header>
+
+      {candidates.length > 0 && (
+        <section className="space-y-3 p-4 pb-0">
+          <h2 className="text-sm text-text-muted">Possíveis cadastros duplicados</h2>
+          <p className="text-sm text-text-muted">{DUPLICATE_EXPLANATION}</p>
+          <ul className="space-y-3">
+            {candidates.map((candidate) => (
+              <DuplicateRow key={candidate.key} candidate={candidate} />
+            ))}
+          </ul>
+        </section>
+      )}
 
       <div className="space-y-4 p-4">
         {groups.length === 0 ? (
@@ -88,6 +118,67 @@ export function DivergenceReview() {
         )}
       </div>
     </div>
+  );
+}
+
+// Enough of each record to tell two children apart, labelled as the registration
+// form labels them so the wording can never drift from it.
+const DUPLICATE_FIELDS = ["recordNumber", "birthDate", "diagnosis", "city"] as const;
+
+function DuplicateCard({ record }: { readonly record: DuplicateRecord }) {
+  const values: Record<string, string> = {
+    recordNumber: record.recordNumber,
+    birthDate: record.birthDate,
+    diagnosis: record.diagnosis,
+    city: record.city,
+  };
+  return (
+    <div className="rounded-xl border border-border p-2">
+      <p className="text-sm text-text">{record.name || EMPTY_VALUE}</p>
+      {DUPLICATE_FIELDS.map((field) => (
+        <FieldRow
+          key={field}
+          label={patientFieldLabel(field)}
+          value={values[field] || EMPTY_VALUE}
+        />
+      ))}
+      <FieldRow label="Sessões registradas" value={String(record.sessions)} />
+      <Link to={`/patients/${record.id}`} className="mt-1 inline-block text-xs text-brand-600">
+        Abrir cadastro
+      </Link>
+    </div>
+  );
+}
+
+function DuplicateRow({ candidate }: { readonly candidate: DuplicateCandidate }) {
+  const record = useRecord();
+  const [one, other] = candidate.records;
+
+  return (
+    <li className="space-y-2 rounded-card border border-border bg-surface p-3">
+      <p className="text-sm text-text">
+        {`${patientFieldLabel(candidate.matchedOn)} em comum: ${candidate.matchedValue}`}
+      </p>
+      {candidate.disputed && <p className="text-sm text-text-muted">{DUPLICATE_DISPUTED}</p>}
+      <DuplicateCard record={one} />
+      <DuplicateCard record={other} />
+      <div className="flex flex-wrap gap-3">
+        <button
+          type="button"
+          onClick={() => void record.commit(decideSamePatient(one.id, other.id))}
+          className="text-xs text-brand-600"
+        >
+          Mesma criança
+        </button>
+        <button
+          type="button"
+          onClick={() => void record.commit(decideDistinctPatients(one.id, other.id))}
+          className="text-xs text-brand-600"
+        >
+          Crianças diferentes
+        </button>
+      </div>
+    </li>
   );
 }
 

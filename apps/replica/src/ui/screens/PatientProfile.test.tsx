@@ -1,8 +1,9 @@
-import { attribute, createEngine, memoryStore } from "@multi-class-crdt/engine";
+import { attribute, createEngine, memoryStore, type OpDraft } from "@multi-class-crdt/engine";
 import {
   blankSessionDraft,
   changeStatus,
   createPatient,
+  decideSamePatient,
   patientProfile,
   recordSession,
   schemaOncoLight,
@@ -256,5 +257,50 @@ describe("PatientProfile copy", () => {
     expect(warning.textContent).toContain("prevalece");
     expect(warning.textContent).toContain("retratação");
     expect(warning.textContent).toContain("histórico");
+  });
+});
+
+describe("PatientProfile and an absorbed record", () => {
+  async function mountAt(path: string, drafts: readonly OpDraft[]) {
+    const e = await createEngine({
+      store: memoryStore(),
+      schema: schemaOncoLight,
+      actor: "ana" as never,
+      replica: "a" as never,
+    });
+    await e.record.commit([
+      ...createPatient("p1", { name: "Ana Beatriz", diagnosis: "LLA" }),
+      ...createPatient("p2", { name: "Ana B.", diagnosis: "LLA" }),
+      ...drafts,
+    ]);
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <EngineTestProvider engine={e}>
+          <Routes>
+            <Route path="/patients/:id" element={<PatientProfile />} />
+          </Routes>
+        </EngineTestProvider>
+      </MemoryRouter>,
+    );
+    return e;
+  }
+
+  it("opens the record that stands when the one in the link was absorbed", async () => {
+    await mountAt("/patients/p2", decideSamePatient("p2", "p1"));
+    expect(screen.getByRole("heading", { name: "Ana Beatriz" })).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Ana B." })).toBeNull();
+  });
+
+  it("says why the record on screen is not the one that was asked for", async () => {
+    await mountAt("/patients/p2", decideSamePatient("p2", "p1"));
+    const notice = screen.getByText(/foi unificado com este/);
+    expect(notice.textContent).toContain("mesma criança");
+    expect(notice.textContent).toContain("Nada foi apagado");
+  });
+
+  it("says nothing of the sort on a record nobody absorbed", async () => {
+    await mountAt("/patients/p1", decideSamePatient("p2", "p1"));
+    expect(screen.getByRole("heading", { name: "Ana Beatriz" })).toBeDefined();
+    expect(screen.queryByText(/foi unificado com este/)).toBeNull();
   });
 });

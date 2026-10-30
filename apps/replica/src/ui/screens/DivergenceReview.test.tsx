@@ -1,6 +1,8 @@
 import { amend, createEngine, type Engine, event, memoryStore } from "@multi-class-crdt/engine";
 import {
   createPatient,
+  decideDistinctPatients,
+  decideSamePatient,
   patientAudit,
   patientProfile,
   registerActor,
@@ -517,6 +519,92 @@ describe("DivergenceReview", () => {
       expect(within(lucasSection).getByText("LLC")).toBeDefined();
       expect(within(lucasSection).queryByText("LLA")).toBeNull();
       expect(within(lucasSection).queryByText("LMC")).toBeNull();
+    });
+  });
+});
+
+describe("DivergenceReview, duplicate records", () => {
+  // Two records sharing the schema's candidate key, written on one device.
+  async function sharedRecordNumber() {
+    const a = await engineAs("ana", "aparelho-1");
+    await a.record.commit([
+      ...createPatient("p1", {
+        name: "Ana",
+        recordNumber: "0001",
+        birthDate: "2015-03-02",
+        diagnosis: "LLA",
+        city: "Recife",
+      }),
+      ...createPatient("p2", {
+        name: "Ana Maria",
+        recordNumber: "0001",
+        birthDate: "2015-03-02",
+        diagnosis: "LLA",
+        city: "Olinda",
+      }),
+    ]);
+    return a;
+  }
+
+  it("lists the pair, naming the field they share and enough of each record to tell them apart", async () => {
+    mount(await sharedRecordNumber());
+
+    expect(screen.getByRole("heading", { name: "Possíveis cadastros duplicados" })).toBeDefined();
+    expect(screen.getByText("Prontuário em comum: 0001")).toBeDefined();
+    expect(screen.getByText("Ana")).toBeDefined();
+    expect(screen.getByText("Ana Maria")).toBeDefined();
+    // The two records differ only by city, which is why it has to be on screen,
+    // carrying the label the registration form uses rather than a bare value.
+    expect(screen.getByText("Município de residência: Recife")).toBeDefined();
+    expect(screen.getByText("Município de residência: Olinda")).toBeDefined();
+    expect(screen.getByText(/Nada é apagado/)).toBeDefined();
+  });
+
+  it("stops listing the pair once a person says they are the same child", async () => {
+    mount(await sharedRecordNumber());
+    await userEvent.click(screen.getByRole("button", { name: "Mesma criança" }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Prontuário em comum: 0001")).toBeNull();
+    });
+    expect(screen.queryByRole("heading", { name: "Possíveis cadastros duplicados" })).toBeNull();
+  });
+
+  it("stops listing the pair once a person says they are different children", async () => {
+    mount(await sharedRecordNumber());
+    await userEvent.click(screen.getByRole("button", { name: "Crianças diferentes" }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Prontuário em comum: 0001")).toBeNull();
+    });
+  });
+
+  it("keeps the pair and says so when two people decided it differently", async () => {
+    const a = await sharedRecordNumber();
+    const b = await engineAs("bruna", "aparelho-2");
+    await b.replication.import(a.replication.export({}));
+    await a.record.commit(decideSamePatient("p2", "p1"));
+    await b.record.commit(decideDistinctPatients("p1", "p2"));
+    await a.replication.import(b.replication.export(a.replication.vv()));
+    mount(a);
+
+    expect(screen.getByText("Prontuário em comum: 0001")).toBeDefined();
+    expect(screen.getByText(/Duas pessoas decidiram este par de formas diferentes/)).toBeDefined();
+  });
+
+  it("clears a disputed pair when someone decides again, having seen both decisions", async () => {
+    const a = await sharedRecordNumber();
+    const b = await engineAs("bruna", "aparelho-2");
+    await b.replication.import(a.replication.export({}));
+    await a.record.commit(decideSamePatient("p2", "p1"));
+    await b.record.commit(decideDistinctPatients("p1", "p2"));
+    await a.replication.import(b.replication.export(a.replication.vv()));
+    mount(a);
+
+    await userEvent.click(screen.getByRole("button", { name: "Crianças diferentes" }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Prontuário em comum: 0001")).toBeNull();
     });
   });
 });

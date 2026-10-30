@@ -2,13 +2,14 @@ import {
   ageAt,
   changeStatus,
   deathRetraction,
+  patientIdentities,
   patientProfile,
   retractDeath,
   sessionList,
 } from "@multi-class-crdt/schema-oncolight";
 import { Plus } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, Navigate, useLocation, useParams } from "react-router";
 import { useProjection, useRecord } from "../../engine-context.js";
 import { BackLink } from "../BackLink.js";
 
@@ -26,6 +27,10 @@ const STATUS_LABELS: Record<string, string> = {
   unresolved: "Situação não reconhecida",
 };
 
+const ABSORBED_NOTICE =
+  "O cadastro que você abriu foi unificado com este, porque alguém confirmou que são a mesma " +
+  "criança. Nada foi apagado: as sessões continuam no cadastro em que foram registradas.";
+
 const DISPLAYED_FIELDS = [
   { field: "recordNumber", label: "Prontuário" },
   { field: "region", label: "Região" },
@@ -37,16 +42,26 @@ const DISPLAYED_FIELDS = [
 
 export function PatientProfile() {
   const { id = "" } = useParams();
+  const { state } = useLocation();
   const record = useRecord();
   const patient = useProjection(patientProfile(id));
   const recordedSessions = useProjection(sessionList(id));
   const death = useProjection(deathRetraction(id));
+  const survivor = useProjection(patientIdentities).get(id);
   const [confirmingDeath, setConfirmingDeath] = useState(false);
   const [confirmingRetraction, setConfirmingRetraction] = useState(false);
   const [retractionReason, setRetractionReason] = useState("");
   const today = useMemo(() => new Date(), []);
 
+  // The absorbed record is never shown on its own: every link to it, saved or typed,
+  // lands on the record that stands. Its own operations are untouched in the log.
+  if (survivor !== undefined) {
+    return <Navigate to={`/patients/${survivor}`} replace state={{ absorbedFrom: id }} />;
+  }
+
   if (!patient) return <p className="p-6 text-text-muted">Paciente não encontrado.</p>;
+
+  const absorbedFrom = (state as { readonly absorbedFrom?: string } | null)?.absorbedFrom;
 
   const age = ageAt(patient.birthDate, today);
   const terminal = patient.status === "deceased";
@@ -98,6 +113,12 @@ export function PatientProfile() {
       </header>
 
       <section className="space-y-3 p-4">
+        {absorbedFrom !== undefined && (
+          <div className="rounded-card border border-border bg-surface-muted p-4">
+            <p className="text-sm text-text-muted">{ABSORBED_NOTICE}</p>
+          </div>
+        )}
+
         <div className="rounded-card border border-border bg-surface p-4">
           <h2 className="mb-3 text-sm text-text-muted">Identificação</h2>
           <dl className="space-y-2">
