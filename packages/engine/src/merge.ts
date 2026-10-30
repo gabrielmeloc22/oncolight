@@ -3,6 +3,14 @@ import type { AttributeOp } from "./op.js";
 import type { StateClass } from "./schema.js";
 import { compareVV, type VersionVector } from "./vv.js";
 
+/** All resolution reads of an operation: who wrote it, where it sits causally, and what it decided. */
+export type Decision<T> = {
+  readonly id: OpId;
+  readonly replica: ReplicaId;
+  readonly vv: VersionVector;
+  readonly value: T;
+};
+
 export type Resolution<T> = {
   readonly value: T;
   readonly winner: OpId;
@@ -43,7 +51,11 @@ export function breakTie<T extends { readonly id: OpId; readonly replica: Replic
   return best;
 }
 
-function withLosers<T>(all: readonly AttributeOp[], winner: AttributeOp, value: T): Resolution<T> {
+function withLosers<T>(
+  all: readonly Decision<unknown>[],
+  winner: Decision<unknown>,
+  value: T,
+): Resolution<T> {
   const rest = all.filter((o) => o.id !== winner.id);
   const superseded: OpId[] = [];
   const concurrent: OpId[] = [];
@@ -67,7 +79,7 @@ function withLosers<T>(all: readonly AttributeOp[], winner: AttributeOp, value: 
   return { value, winner: winner.id, superseded, concurrent, overridden };
 }
 
-export function resolveAttribute(ops: readonly AttributeOp[]): Resolution<unknown> | undefined {
+export function resolveAttribute<T>(ops: readonly Decision<T>[]): Resolution<T> | undefined {
   if (ops.length === 0) return undefined;
   const winner = breakTie(maximal(ops));
   return withLosers(ops, winner, winner.value);
