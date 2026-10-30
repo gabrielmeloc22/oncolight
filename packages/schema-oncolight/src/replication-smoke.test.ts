@@ -117,7 +117,7 @@ describe("replication smoke check", () => {
     const secondDrafts = recordSession("p1", {
       ...blankSessionDraft(),
       header: { ...blankSessionDraft().header, date: "2026-09-05" },
-      applications: [{ ...blankApplication(), site: "labio", doseJoules: "2" }],
+      applications: [{ ...blankApplication("labio"), doseJoules: 2, technique: "varredura" }],
     });
     await s.record.commit(secondDrafts);
     const secondSessionId = secondDrafts.find((d) => d.entity.kind === "session")?.entity.id;
@@ -125,9 +125,7 @@ describe("replication smoke check", () => {
     const secondDetail = s.record.select(sessionDetail(secondSessionId)).get();
     if (!secondDetail) throw new Error("expected the second session to be projectable");
     expect(secondDetail.applications.length).toBe(1);
-    await s.record.commit(
-      retractSession(secondDetail, "Sessão registrada no paciente errado."),
-    );
+    await s.record.commit(retractSession(secondDetail, "Sessão registrada no paciente errado."));
 
     const ops = s.replication.export({});
     const t = await engine("aparelho-2");
