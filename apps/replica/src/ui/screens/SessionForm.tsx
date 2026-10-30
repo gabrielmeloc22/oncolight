@@ -4,12 +4,14 @@ import {
   draftFromSession,
   patientProfile,
   recordSession,
+  retractSession,
   type SessionDetail,
   type SessionDraft,
   sessionDetail,
 } from "@multi-class-crdt/schema-oncolight";
 import * as Accordion from "@radix-ui/react-accordion";
 import { ChevronDown } from "lucide-react";
+import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { draftKey } from "../../drafts/store.js";
 import { useDraft } from "../../drafts/useDraft.js";
@@ -60,6 +62,8 @@ function SessionDraftForm({
 }) {
   const record = useRecord();
   const navigate = useNavigate();
+  const [confirmingRetraction, setConfirmingRetraction] = useState(false);
+  const [retractionReason, setRetractionReason] = useState("");
   const [draft, setDraft, discard] = useDraft<SessionDraft>(
     // Derived from the resolved session, not the route param — a second barrier against the mass-retraction hazard above.
     draftKey(patientId, recorded?.id),
@@ -71,6 +75,14 @@ function SessionDraftForm({
     await record.commit(
       recorded ? amendSession(recorded.id, recorded, draft) : recordSession(patientId, draft),
     );
+    await discard();
+    navigate(`/patients/${patientId}`);
+  }
+
+  // Withdraws the whole session, unlike Salvar, which corrects the instruments inside it.
+  async function retract() {
+    if (!recorded) return;
+    await record.commit(retractSession(recorded, retractionReason));
     await discard();
     navigate(`/patients/${patientId}`);
   }
@@ -231,7 +243,61 @@ function SessionDraftForm({
         >
           Salvar
         </button>
+
+        {recorded !== undefined && (
+          <div className="rounded-card border border-border bg-surface p-4">
+            {confirmingRetraction ? (
+              <div className="rounded-xl border border-status-deceased/30 bg-status-deceased/5 p-3">
+                <p className="mb-3 text-sm">
+                  A retratação retira a sessão inteira, com as avaliações, aplicações, exames e
+                  fotos registrados nela. Nada é apagado: cada registro continua no histórico do
+                  paciente, com o motivo ao lado.
+                </p>
+                <label htmlFor="retraction-reason" className="mb-1 block text-sm text-text-muted">
+                  Motivo da retratação
+                </label>
+                <textarea
+                  id="retraction-reason"
+                  value={retractionReason}
+                  onChange={(e) => setRetractionReason(e.target.value)}
+                  className="mb-3 h-20 w-full rounded-xl border border-border p-2 text-sm"
+                />
+                <Action
+                  label="Confirmar retratação"
+                  disabled={retractionReason.trim() === ""}
+                  onClick={retract}
+                />
+              </div>
+            ) : (
+              <Action
+                label="Retratar a sessão inteira"
+                onClick={() => setConfirmingRetraction(true)}
+              />
+            )}
+          </div>
+        )}
       </div>
     </div>
+  );
+}
+
+function Action({
+  label,
+  onClick,
+  disabled = false,
+}: {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="h-11 w-full rounded-xl border border-border text-sm disabled:opacity-50"
+    >
+      {label}
+    </button>
   );
 }

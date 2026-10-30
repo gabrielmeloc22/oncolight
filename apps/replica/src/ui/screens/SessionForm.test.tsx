@@ -9,6 +9,7 @@ import {
 import {
   blankSessionDraft,
   createPatient,
+  patientAudit,
   recordSession,
   type SessionDraft,
   schemaOncoLight,
@@ -547,5 +548,142 @@ describe("SessionForm, editing a recorded session", () => {
     expect((notes[0] as HTMLInputElement).value).toBe("Palidez leve.");
     expect((notes[2] as HTMLInputElement).value).toBe("");
     expect(section.queryAllByRole("button", { pressed: true })).toHaveLength(1);
+  });
+});
+
+describe("SessionForm, retracting a recorded session", () => {
+  const WRONG_PATIENT = "Sessão registrada no paciente errado.";
+
+  // Fills one instrument of every kind a session can own, so a retraction that
+  // reached only the header would leave something standing.
+  function sessionOfEveryKind(): SessionDraft {
+    const base = blankSessionDraft();
+    return {
+      ...base,
+      header: { ...base.header, date: "2026-09-01", practitioner: "Marina" },
+      lesions: { ...base.lesions, mucositisGrade: 2, description: "Úlcera em palato" },
+      applications: base.applications.map((a, i) =>
+        i === 0
+          ? {
+              ...a,
+              points: 4,
+              doseJoules: 2,
+              technique: "continuo" as const,
+              laser: "vermelho_660" as const,
+            }
+          : a,
+      ),
+      hematology: {
+        ...base.hematology,
+        values: { ...base.hematology.values, hemoglobina: { baseline: "11.5", postChemo: "" } },
+      },
+      photos: [
+        {
+          moment: "antes",
+          contentHash: "hash-antes",
+          width: 100,
+          height: 200,
+          capturedAt: 1_700_000_000_000,
+        },
+      ],
+    };
+  }
+
+  async function recordedSession() {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    const sessionId = await record(e, sessionOfEveryKind());
+    const detail = e.record.select(sessionDetail(sessionId)).get();
+    if (!detail) throw new Error("expected the recorded session to resolve");
+    return {
+      e,
+      sessionId,
+      owned: [
+        detail.header,
+        ...detail.assessments,
+        ...detail.applications,
+        ...(detail.exam ? [detail.exam] : []),
+        ...detail.photos,
+      ],
+    };
+  }
+
+  it("will not retract anything until a reason is typed", async () => {
+    const { e, sessionId } = await recordedSession();
+
+    renderEditSession(e, sessionId);
+    await userEvent.click(screen.getByRole("button", { name: "Retratar a sessão inteira" }));
+    const confirm = screen.getByRole("button", {
+      name: "Confirmar retratação",
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+
+    await userEvent.click(confirm);
+    expect(e.record.select(sessionDetail(sessionId)).get()).toBeDefined();
+
+    await userEvent.type(screen.getByLabelText("Motivo da retratação"), WRONG_PATIENT);
+    expect(confirm.disabled).toBe(false);
+
+    await userEvent.click(confirm);
+    expect(e.record.select(sessionDetail(sessionId)).get()).toBeUndefined();
+  });
+
+  it("withdraws every operation the session owns, not only its header", async () => {
+    const { e, sessionId, owned } = await recordedSession();
+    expect(new Set(owned.map((op) => op.entity.kind))).toEqual(
+      new Set(["session", "assessment", "application", "exam", "photo"]),
+    );
+
+    renderEditSession(e, sessionId);
+    await userEvent.click(screen.getByRole("button", { name: "Retratar a sessão inteira" }));
+    await userEvent.type(screen.getByLabelText("Motivo da retratação"), WRONG_PATIENT);
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar retratação" }));
+
+    expect(e.record.select(sessionList("p1")).get()).toEqual([]);
+    // Read through the audit, the one projection that keeps a retracted operation
+    // visible: every other projection hides it, which is how this bug would look fixed.
+    const audit = e.record.select(patientAudit("p1")).get();
+    const log = e.replication.export({});
+    for (const op of owned) {
+      expect(audit.find((entry) => entry.opId === op.opId)?.retracted).toBe(true);
+      expect(audit.find((entry) => entry.amends === op.opId)?.summary).toContain(WRONG_PATIENT);
+      // Nothing was deleted: the original operation is still in the log.
+      expect(log.some((o) => o.id === op.opId)).toBe(true);
+    }
+  });
+
+  it("returns to the patient once the session is retracted", async () => {
+    const { e, sessionId } = await recordedSession();
+
+    renderEditSession(e, sessionId);
+    await userEvent.click(screen.getByRole("button", { name: "Retratar a sessão inteira" }));
+    await userEvent.type(screen.getByLabelText("Motivo da retratação"), WRONG_PATIENT);
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar retratação" }));
+
+    expect(await screen.findByText("profile")).toBeDefined();
+  });
+
+  it("spells the retraction notice with its accents", async () => {
+    const { e, sessionId } = await recordedSession();
+
+    renderEditSession(e, sessionId);
+    await userEvent.click(screen.getByRole("button", { name: "Retratar a sessão inteira" }));
+
+    expect(screen.getByText(/A retratação retira/).textContent).toBe(
+      "A retratação retira a sessão inteira, com as avaliações, aplicações, exames e fotos " +
+        "registrados nela. Nada é apagado: cada registro continua no histórico do paciente, com o " +
+        "motivo ao lado.",
+    );
+  });
+
+  it("offers nothing to retract while a new session is being recorded", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+
+    renderNewSession(e);
+
+    expect(screen.queryByRole("button", { name: "Retratar a sessão inteira" })).toBeNull();
+    expect(screen.queryByLabelText("Motivo da retratação")).toBeNull();
+    expect(screen.getByRole("button", { name: "Salvar" })).toBeDefined();
   });
 });
