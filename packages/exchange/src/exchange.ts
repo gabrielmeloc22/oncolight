@@ -58,7 +58,15 @@ type LogRow = { readonly mark: number; readonly payload: string };
 /** Dedup key for a `Divergence`: excludes `ops` since it names the same competing operations either time. */
 function divergenceKey(d: Divergence): string {
   const entity = `${d.entity.kind}/${d.entity.id}`;
-  return d.kind === "value" ? `value/${entity}/${d.field}` : `correction/${entity}/${d.target}`;
+  switch (d.kind) {
+    case "value":
+      return `value/${entity}/${d.field}`;
+    case "correction":
+      return `correction/${entity}/${d.target}`;
+    // Both entities, in the canonical order the engine reports them.
+    case "identity":
+      return `identity/${entity}/${d.other.kind}/${d.other.id}`;
+  }
 }
 
 /** Duplicated rather than imported, to keep this module free of runtime deps. */

@@ -1,3 +1,4 @@
+import { identityPairs } from "./identity.js";
 import {
   type ActorId,
   type EntityRef,
@@ -37,6 +38,14 @@ export type Divergence =
       readonly entity: EntityRef;
       readonly target: OpId;
       /** None of these is privileged. */
+      readonly ops: readonly OpId[];
+    }
+  | {
+      readonly kind: "identity";
+      readonly entity: EntityRef;
+      /** The other entity of the pair; neither side is privileged. */
+      readonly other: EntityRef;
+      /** Includes the standing verdict's operation, not just the dissenting ones. */
       readonly ops: readonly OpId[];
     };
 
@@ -209,6 +218,14 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
     for (const c of correctionConflicts(within)) {
       if (only && !only.has(entityKey(c.entity))) continue;
       divergences.push({ kind: "correction", entity: c.entity, target: c.target, ops: c.ops });
+    }
+    for (const pair of identityPairs(within)) {
+      if (pair.disputed.length === 0) continue;
+      const [entity, other] = pair.entities;
+      // An identity operation names one side as its entity, so an import that
+      // touched either side is an import that touched this pair.
+      if (only && !only.has(entityKey(entity)) && !only.has(entityKey(other))) continue;
+      divergences.push({ kind: "identity", entity, other, ops: pair.disputed });
     }
     return divergences;
   }

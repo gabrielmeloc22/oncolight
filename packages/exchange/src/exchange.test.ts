@@ -765,4 +765,40 @@ describe("createExchange", () => {
 
     expect(result.divergences).toEqual([divergence]);
   });
+
+  // Both pairs name the same first entity, so a dedup key reading only that entity
+  // would report one of the two disputes and silently drop the other.
+  it("keeps two identity divergences apart when they share an entity", async () => {
+    const pair = (other: string): Divergence => ({
+      kind: "identity",
+      entity: { kind: "patient", id: "p1" },
+      other: { kind: "patient", id: other },
+      ops: [`op-${other}-a` as never, `op-${other}-b` as never],
+    });
+    const divergences = [pair("p2"), pair("p3")];
+    const engine = fakeReplication([], divergences);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        okResponse([{ mark: 1, payload: JSON.stringify(fakeOp("p1", "b", 1)) }]),
+      )
+      .mockResolvedValueOnce(
+        okResponse([{ mark: 2, payload: JSON.stringify(fakeOp("p2", "b", 2)) }]),
+      )
+      .mockResolvedValueOnce(okResponse([]));
+    const exchange = createExchange({
+      replication: engine.port,
+      cursors,
+      token: "tok",
+      baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
+      fetch: fetchMock,
+    });
+
+    const result = await exchange.requestSince();
+
+    expect(result.divergences).toEqual(divergences);
+  });
 });

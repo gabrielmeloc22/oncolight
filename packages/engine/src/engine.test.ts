@@ -538,6 +538,64 @@ describe("replication", () => {
     });
   });
 
+  describe("identity divergences", () => {
+    const x = { kind: "item", id: "x" };
+    const y = { kind: "item", id: "y" };
+
+    it("reports a pair two replicas decided differently", async () => {
+      const a = await engine("a");
+      await a.record.commit([decideIdentity(x, WORKSPACE, y, "same")]);
+      const aOp = a.replication.export({})[0]!;
+
+      const b = await engine("b");
+      await b.record.commit([decideIdentity(x, WORKSPACE, y, "distinct")]);
+      const bOp = b.replication.export({})[0]!;
+
+      const r = await a.replication.import([bOp]);
+      expect(r.divergences).toHaveLength(1);
+      expect(r.divergences[0]).toMatchObject({ kind: "identity", entity: x, other: y });
+      expect([...r.divergences[0]!.ops].sort()).toEqual([aOp.id, bOp.id].sort());
+    });
+
+    it("reports nothing when both replicas agreed and only named different survivors", async () => {
+      const a = await engine("a");
+      await a.record.commit([decideIdentity(x, WORKSPACE, y, "same")]);
+      const b = await engine("b");
+      await b.record.commit([decideIdentity(y, WORKSPACE, x, "same")]);
+      const r = await a.replication.import(b.replication.export({}));
+      expect(r.divergences).toEqual([]);
+    });
+
+    it("reports nothing when one verdict replaced another in sequence", async () => {
+      const a = await engine("a");
+      await a.record.commit([decideIdentity(x, WORKSPACE, y, "same")]);
+      await a.record.commit([decideIdentity(x, WORKSPACE, y, "distinct")]);
+      const b = await engine("b");
+      const r = await b.replication.import(a.replication.export({}));
+      expect(r.divergences).toEqual([]);
+    });
+
+    // The imported operation names the pair's second entity, which is the only side
+    // an import-scoped report would otherwise be looking for.
+    it("reports a disputed pair the import named from its far side", async () => {
+      const a = await engine("a");
+      await a.record.commit([decideIdentity(x, WORKSPACE, y, "same")]);
+      const b = await engine("b");
+      await b.record.commit([decideIdentity(y, WORKSPACE, x, "distinct")]);
+      const r = await a.replication.import(b.replication.export({}));
+      expect(r.divergences).toHaveLength(1);
+    });
+
+    it("keeps reporting a disputed pair from the whole-log form", async () => {
+      const a = await engine("a");
+      await a.record.commit([decideIdentity(x, WORKSPACE, y, "same")]);
+      const b = await engine("b");
+      await b.record.commit([decideIdentity(x, WORKSPACE, y, "distinct")]);
+      await a.replication.import(b.replication.export({}));
+      expect(a.replication.divergences()).toMatchObject([{ kind: "identity" }]);
+    });
+  });
+
   describe("subscribe", () => {
     it("notifies after a local commit", async () => {
       const a = await engine("a");
