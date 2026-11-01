@@ -20,6 +20,10 @@ export function dexieStore(name = "oncolight"): OpStore {
       // bulkPut is idempotent by primary key: reimporting the same batch neither duplicates nor fails.
       await db.ops.bulkPut([...newOps]);
     },
+    async remove(ids) {
+      // bulkDelete ignores keys the table doesn't hold, so deleting twice is not an error.
+      await db.ops.bulkDelete([...ids]);
+    },
   };
 }
 

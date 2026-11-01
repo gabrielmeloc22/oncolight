@@ -797,3 +797,194 @@ describe("replication", () => {
     });
   });
 });
+
+describe("replication.remove", () => {
+  const session = { kind: "session", id: "s1" };
+  /** `export({})` is the whole log, whatever any projection says. */
+  const logOf = (e: Engine) => e.replication.export({});
+  const absent = "f".repeat(32) as never;
+
+  it("deletes the named operation and leaves the rest", async () => {
+    const e = await engine();
+    await e.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute(patient, "p1", "status", "in_treatment"),
+    ]);
+    const [first, second] = logOf(e);
+
+    expect(await e.replication.remove([first!.id])).toBe(1);
+    expect(logOf(e).map((o) => o.id)).toEqual([second!.id]);
+  });
+
+  it("deletes from storage, not only from the log in memory", async () => {
+    const store = memoryStore();
+    const e = await createEngine({
+      store,
+      schema,
+      actor: "ana" as never,
+      replica: "a" as never,
+      now: () => 1_000,
+    });
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+
+    await e.replication.remove([logOf(e)[0]!.id]);
+
+    expect(await store.all()).toEqual([]);
+  });
+
+  it("does nothing with an id it does not hold", async () => {
+    const e = await engine();
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const listener = vi.fn();
+    e.replication.subscribe(listener);
+
+    expect(await e.replication.remove([absent])).toBe(0);
+
+    expect(logOf(e)).toHaveLength(1);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("deletes what it holds and ignores the rest of the same call", async () => {
+    const e = await engine();
+    await e.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute(patient, "p1", "status", "in_treatment"),
+    ]);
+
+    expect(await e.replication.remove([logOf(e)[0]!.id, absent])).toBe(1);
+    expect(logOf(e)).toHaveLength(1);
+  });
+
+  it("is idempotent", async () => {
+    const e = await engine();
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const id = logOf(e)[0]!.id;
+
+    expect(await e.replication.remove([id])).toBe(1);
+    expect(await e.replication.remove([id])).toBe(0);
+    expect(logOf(e)).toEqual([]);
+  });
+
+  it("notifies replication subscribers", async () => {
+    const e = await engine();
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const listener = vi.fn();
+    e.replication.subscribe(listener);
+
+    await e.replication.remove([logOf(e)[0]!.id]);
+
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes a subscribed projection, which stops reflecting the operation", async () => {
+    const e = await engine();
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const seen: unknown[] = [];
+    e.record.select(nameOfP1).subscribe((v) => seen.push(v));
+
+    await e.replication.remove([logOf(e)[0]!.id]);
+
+    expect(seen).toEqual([undefined]);
+  });
+
+  it("stales a projection nobody listens to, which recomputes on the next read", async () => {
+    const e = await engine();
+    await e.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const s = e.record.select(nameOfP1);
+    expect(s.get()).toBe("Ana");
+
+    await e.replication.remove([logOf(e)[0]!.id]);
+
+    expect(s.get()).toBeUndefined();
+    expect(e.record.select(nameOfP1).get()).toBeUndefined();
+  });
+
+  it("stops handing the operation to a projection that declared its scope", async () => {
+    const e = await engine();
+    await e.record.commit([event(session, "p1", { date: "2026-09-01" })]);
+    const scoped: Projection<number> = {
+      name: "sessionsOfP1",
+      scope: "p1",
+      fold: (ops) => eventsOf(ops, "session", "p1").length,
+    };
+    expect(e.record.select(scoped).get()).toBe(1);
+
+    await e.replication.remove([logOf(e)[0]!.id]);
+
+    expect(e.record.select(scoped).get()).toBe(0);
+  });
+
+  it("stales a history nobody listens to", async () => {
+    const e = await engine();
+    await e.record.commit([
+      event(session, "p1", { date: "2026-09-01" }),
+      event(session, "p1", { date: "2026-09-02" }),
+    ]);
+    const h = e.record.history(session);
+    expect(h.get()).toHaveLength(2);
+
+    await e.replication.remove([logOf(e)[0]!.id]);
+
+    expect(h.get()).toHaveLength(1);
+  });
+
+  it("refreshes a subscribed history", async () => {
+    const e = await engine();
+    await e.record.commit([
+      event(session, "p1", { date: "2026-09-01" }),
+      event(session, "p1", { date: "2026-09-02" }),
+    ]);
+    const seen: number[] = [];
+    e.record.history(session).subscribe((h) => seen.push(h.length));
+
+    await e.replication.remove([logOf(e)[0]!.id]);
+
+    expect(seen).toEqual([1]);
+  });
+
+  it("keeps the version vector, since the replica has still seen the operation", async () => {
+    const e = await engine();
+    await e.record.commit([
+      attribute(patient, "p1", "name", "Ana"),
+      attribute(patient, "p1", "status", "in_treatment"),
+    ]);
+    expect(e.replication.vv()).toEqual({ a: 2 });
+
+    await e.replication.remove([logOf(e)[1]!.id]);
+
+    expect(e.replication.vv()).toEqual({ a: 2 });
+  });
+
+  it("counts a deleted operation delivered again as a duplicate instead of applying it", async () => {
+    const source = await engine("a");
+    await source.record.commit([attribute(patient, "p1", "name", "Ana")]);
+    const batch = source.replication.export({});
+    const target = await engine("b");
+    await target.replication.import(batch);
+    await target.replication.remove([batch[0]!.id]);
+
+    const r = await target.replication.import(batch);
+
+    expect(r).toMatchObject({ applied: 0, duplicates: 1 });
+    expect(logOf(target)).toEqual([]);
+    expect(target.record.select(nameOfP1).get()).toBeUndefined();
+  });
+
+  it("does not report a deleted position as a gap, since it was received", async () => {
+    const source = await engine("a");
+    await source.record.commit([
+      attribute(patient, "p1", "name", "Ana 1"),
+      attribute(patient, "p1", "name", "Ana 2"),
+      attribute(patient, "p1", "name", "Ana 3"),
+    ]);
+    const target = await engine("b");
+    await target.replication.import(source.replication.export({}));
+    await target.replication.remove([logOf(target)[1]!.id]);
+
+    await source.record.commit([attribute(patient, "p1", "name", "Ana 4")]);
+    const r = await target.replication.import(source.replication.export(target.replication.vv()));
+
+    expect(r.applied).toBe(1);
+    expect(r.gaps).toEqual({});
+  });
+});

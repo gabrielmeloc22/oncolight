@@ -75,10 +75,16 @@ export type Engine = {
      */
     export(known: VersionVector): readonly Op[];
     import(ops: readonly Op[]): Promise<ImportResult>;
+    /**
+     * Deletes operations from the log and from storage, and answers how many of
+     * the given ids it held. The version vector keeps them: the replica has still
+     * seen those operations, so it must not ask for them again.
+     */
+    remove(ids: readonly OpId[]): Promise<number>;
     vv(): VersionVector;
     /** Recomputed over the whole log on every call; not cached. */
     divergences(): readonly Divergence[];
-    /** Fires after every commit and import. */
+    /** Fires after every commit, applied import and removal. */
     subscribe(listener: () => void): () => void;
   };
 };
@@ -113,6 +119,30 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
     const bucket = byScope.get(o.scope);
     if (bucket) bucket.push(o);
     else byScope.set(o.scope, [o]);
+  }
+
+  // A position received and then deleted is not a position missing, and `computeGaps`
+  // counts what the log holds.
+  const deletedPerReplica = new Map<string, number>();
+
+  /**
+   * Deletes from the log and from everything derived from it. `knownIds` keeps the
+   * ids on purpose, alongside the version vector: an operation delivered again is a
+   * duplicate, not something to apply afresh.
+   */
+  function drop(ids: ReadonlySet<string>): void {
+    for (const o of ops) {
+      if (ids.has(o.id)) {
+        deletedPerReplica.set(o.replica, (deletedPerReplica.get(o.replica) ?? 0) + 1);
+      }
+    }
+    ops.splice(0, ops.length, ...ops.filter((o) => !ids.has(o.id)));
+    for (const [scope, bucket] of byScope) {
+      const kept = bucket.filter((o) => !ids.has(o.id));
+      if (kept.length === bucket.length) continue;
+      if (kept.length === 0) byScope.delete(scope);
+      else byScope.set(scope, kept);
+    }
   }
 
   function opsIn(scope: Scope): readonly Op[] {
@@ -186,7 +216,7 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
     }
     const result: Record<string, number> = {};
     for (const [r, m] of highest) {
-      const missing = m - (counts.get(r) ?? 0);
+      const missing = m - (counts.get(r) ?? 0) - (deletedPerReplica.get(r) ?? 0);
       if (missing > 0) result[r] = missing;
     }
     return result;
@@ -338,6 +368,17 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
           gaps: computeGaps(),
           divergences,
         };
+      },
+
+      async remove(ids) {
+        const dropping = new Set<string>(ids);
+        const held = ops.filter((o) => dropping.has(o.id)).map((o) => o.id);
+        if (held.length === 0) return 0;
+        // Storage first: if that write fails, the log in memory still matches a restart.
+        await deps.store.remove(held);
+        drop(dropping);
+        recompute();
+        return held.length;
       },
 
       vv: () => vv,

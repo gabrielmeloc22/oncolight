@@ -83,6 +83,13 @@ function fakeReplication(initial: readonly Op[], divergencesPerImport: readonly 
         };
       },
       vv: () => vv,
+      /** Mirrors the engine: the version vector keeps what was removed. */
+      async remove(ids: readonly Op["id"][]): Promise<number> {
+        const dropping = new Set<string>(ids);
+        const held = ops.filter((o) => dropping.has(o.id)).length;
+        ops = ops.filter((o) => !dropping.has(o.id));
+        return held;
+      },
       // Unused by `createExchange`; carried only to type-check as `Engine["replication"]`.
       divergences: () => [],
       subscribe: () => () => {},
