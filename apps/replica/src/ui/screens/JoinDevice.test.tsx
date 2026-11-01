@@ -114,6 +114,10 @@ function stubMediador(
         new Response(JSON.stringify({ token: "tok-nova-123" }), { status: 201 }),
       );
     }
+    // A joining device drains the erasure list too; nothing has been erased here.
+    if (url.includes("/erasures")) {
+      return Promise.resolve(new Response("[]", { status: 200 }));
+    }
     if (url.includes("/log")) {
       logCalls += 1;
       return Promise.resolve(

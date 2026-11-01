@@ -123,9 +123,10 @@ async function strangerKeys(): Promise<Keys> {
 }
 
 function memoryCursors(): CursorStore {
-  let state: { lastPublishedVV: VersionVector; lastMark: number } = {
+  let state: { lastPublishedVV: VersionVector; lastMark: number; lastTombstoneMark: number } = {
     lastPublishedVV: {},
     lastMark: 0,
+    lastTombstoneMark: 0,
   };
   return {
     async read() {
@@ -463,7 +464,9 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
     expect(result.applied).toBe(BACKLOG);
     expect(result.duplicates).toBe(0);
     // Three data pages (500 + 500 + 2) plus the empty page that terminates the drain.
-    expect(fetchSpy).toHaveBeenCalledTimes(4);
+    // A pull also drains the erasure list, which is not what this is counting.
+    const logPulls = fetchSpy.mock.calls.filter(([url]) => String(url).includes("/log"));
+    expect(logPulls).toHaveLength(4);
 
     expect(b.record.select(patientList).get()).toHaveLength(PATIENTS);
     expect(b.record.select(patientList).get()).toEqual(a.record.select(patientList).get());
@@ -779,4 +782,86 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 60_000);
+});
+
+describe("erasing one patient through the real mediador", () => {
+  it("erases a patient everywhere, key included, and refuses the operations back", async () => {
+    const db = openDb(":memory:");
+    const fetchImpl = directFetch(db);
+    const token = await registerReplica(db, "workspace-device");
+
+    const tk = await testKeys();
+    const a = await replicaEngine("a", tk);
+    const b = await replicaEngine("b", tk);
+    const exA = exchangeFor(a, token, fetchImpl, tk.keys);
+    const exB = exchangeFor(b, token, fetchImpl, tk.keys);
+
+    await a.record.commit(createPatient("p1", { name: "Paciente Um", diagnosis: "LLA" }));
+    await a.record.commit(createPatient("p2", { name: "Paciente Dois", diagnosis: "LMA" }));
+    await exA.publish();
+    await exB.requestSince();
+    expect(b.record.select(patientList).get()).toHaveLength(2);
+
+    // Everything in p1's scope, which is where distributeKey put the content key.
+    const p1Ops = a.replication.export({}).filter((op) => op.scope === "p1");
+    expect(p1Ops.some((op) => op.entity.kind === "patientKey")).toBe(true);
+    const p1OpIds = p1Ops.map((op) => op.id);
+
+    // The erasure record itself is in the workspace scope, so it outlives p1.
+    await a.record.commit([
+      {
+        type: "event",
+        entity: { kind: "erasure", id: "p1" },
+        scope: WORKSPACE,
+        payload: { reason: "Cadastro criado por engano." },
+      },
+    ]);
+    const rowsBefore = db.since(0, 10_000).length;
+    const erased = await exA.erase(p1OpIds);
+    expect(erased).toEqual({ erased: p1OpIds.length });
+    // The rows are gone from the mediador itself, not merely marked.
+    expect(db.since(0, 10_000)).toHaveLength(rowsBefore - p1OpIds.length);
+    await a.replication.remove(p1OpIds);
+    // The record reaches the others the ordinary way, on the next sync cycle.
+    await exA.publish();
+
+    // B still holds p1 until it syncs; the tombstone list is what tells it.
+    expect(b.record.select(patientList).get()).toHaveLength(2);
+    const pulled = await exB.requestSince();
+    expect(pulled.erased).toBe(p1OpIds.length);
+
+    expect(b.record.select(patientList).get()).toHaveLength(1);
+    expect(b.record.select(patientProfile("p1")).get()).toBeUndefined();
+    expect(b.record.select(patientProfile("p2")).get()?.name).toBe("Paciente Dois");
+    // The wrapped content key went with the scope, because it lived in it.
+    expect(b.replication.export({}).some((op) => op.scope === "p1")).toBe(false);
+
+    // The erasure itself survived, and names who did it and why.
+    const record = b.replication.export({}).find((op) => op.entity.kind === "erasure");
+    if (record?.type !== "event") throw new Error("expected the erasure record on b");
+    expect(record.scope).toBe(WORKSPACE);
+    expect(record.payload).toEqual({ reason: "Cadastro criado por engano." });
+
+    // A replica that kept a copy and pushes it again gets nowhere.
+    const stubborn = await handle(
+      new Request(`${BASE}/log`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(
+          await Promise.all(
+            p1Ops.map(async (op) => ({ opId: op.id, payload: await cryptoFor(tk.keys).seal(op) })),
+          ),
+        ),
+      }),
+      db,
+    );
+    expect(await stubborn.json()).toEqual({ accepted: 0 });
+
+    // And a fresh replica never learns p1 existed at all.
+    const c = await replicaEngine("c", tk);
+    const exC = exchangeFor(c, token, fetchImpl, tk.keys);
+    await exC.requestSince();
+    expect(c.record.select(patientList).get()).toHaveLength(1);
+    expect(c.record.select(patientProfile("p1")).get()).toBeUndefined();
+  });
 });

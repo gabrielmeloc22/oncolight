@@ -1,4 +1,4 @@
-import { EMPTY_VV } from "@multi-class-crdt/engine";
+import { EMPTY_VV, type OpId } from "@multi-class-crdt/engine";
 import {
   createExchange,
   type Divergence,
@@ -39,7 +39,15 @@ export type SyncState =
       readonly syncing: boolean;
       readonly lastError: string | null;
       readonly syncNow: () => Promise<void>;
+      /**
+       * Erases operations everywhere: the mediador stops carrying them and
+       * refuses them back, and this device drops its own copies. Answers with
+       * pt-BR copy instead of throwing, the way `lastError` does.
+       */
+      readonly erase: (opIds: readonly OpId[]) => Promise<EraseOutcome>;
     };
+
+export type EraseOutcome = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
 // Infrastructure, not a patient's record — mirrors the kind check divergenceReview
 // applies via `entitiesOf(..., "patient")`. replication.divergences() itself doesn't
@@ -62,6 +70,9 @@ const SERVER_ERROR_COPY =
   "O mediador respondeu com erro. Nada foi perdido; a próxima tentativa envia de novo.";
 const GENERIC_FAILURE_COPY =
   "A sincronização não foi concluída. O registro continua guardado neste aparelho.";
+const NOT_REGISTERED_ERASURE_COPY =
+  "Este aparelho não está registrado no mediador, então não há como apagar o registro nos " +
+  "outros aparelhos. Nada foi apagado.";
 
 function copyForFailure(err: unknown): string {
   // Classifies by the underlying cause, not the PullInterruptedError wrapper.
@@ -195,6 +206,25 @@ export function SyncProvider({
     if (shouldRerun) void syncNow();
   }, [composed]);
 
+  const erase = useCallback(
+    async (opIds: readonly OpId[]): Promise<EraseOutcome> => {
+      if (!composed) return { ok: false, error: NOT_REGISTERED_ERASURE_COPY };
+      try {
+        // The mediador goes first: it is what keeps these operations from
+        // reaching another device at all. Dropping them here before it agreed
+        // would leave them replicating from everywhere else.
+        await composed.exchange.erase(opIds);
+      } catch (err) {
+        return { ok: false, error: copyForFailure(err) };
+      }
+      // The tombstone drain would reach these anyway on a later sync; doing it
+      // now is what makes the screen reflect the erasure immediately.
+      await replication.remove(opIds);
+      return { ok: true };
+    },
+    [composed, replication],
+  );
+
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -241,8 +271,19 @@ export function SyncProvider({
       syncing,
       lastError,
       syncNow,
+      erase,
     };
-  }, [composed, pendingToPublish, divergences, gaps, unreadable, syncing, lastError, syncNow]);
+  }, [
+    composed,
+    pendingToPublish,
+    divergences,
+    gaps,
+    unreadable,
+    syncing,
+    lastError,
+    syncNow,
+    erase,
+  ]);
 
   return <Ctx.Provider value={state}>{children}</Ctx.Provider>;
 }

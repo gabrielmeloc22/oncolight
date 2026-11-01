@@ -61,6 +61,14 @@ function stubFetchOk(): ReturnType<typeof vi.fn> {
   return fetchMock;
 }
 
+/** One sync cycle issues a log pull and an erasure pull; this counts the log pulls alone. */
+function logPulls(fetchMock: ReturnType<typeof vi.fn>): number {
+  return fetchMock.mock.calls.filter(
+    ([url, init]) =>
+      !String(url).includes("/erasures") && (init as RequestInit | undefined)?.method !== "POST",
+  ).length;
+}
+
 function readyState(vault: Vault) {
   return { ...vault, mediadorToken: "tok-123" };
 }
@@ -202,8 +210,11 @@ describe("sync-context", () => {
   it("accumulates unreadable rows across sync cycles, since a skipped row is never seen again", async () => {
     const e = await engine();
     let getCalls = 0;
-    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
       if (init?.method === "POST") return Promise.resolve(new Response("ok", { status: 200 }));
+      // The erasure drain is a GET too; this test counts only log pages.
+      if (String(url).includes("/erasures"))
+        return Promise.resolve(new Response("[]", { status: 200 }));
       getCalls += 1;
       if (getCalls === 1 || getCalls === 3) {
         return Promise.resolve(
@@ -558,7 +569,7 @@ describe("sync-context", () => {
     });
     await settle(result);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(logPulls(fetchMock)).toBe(1);
   });
 
   it("resets lastError and gaps when the composed exchange changes", async () => {
@@ -752,5 +763,102 @@ describe("sync-context", () => {
     });
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("sync-context erasure", () => {
+  /** Answers every route OK and records the bodies sent to /erasures. */
+  function stubWithErasure(ok = true) {
+    const erasureBodies: unknown[] = [];
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url).includes("/erasures") && init?.method === "POST") {
+        erasureBodies.push(JSON.parse(init.body as string));
+        return Promise.resolve(
+          ok
+            ? new Response(JSON.stringify({ erased: erasureBodies.length }), { status: 200 })
+            : new Response(JSON.stringify({ error: "nope" }), { status: 500 }),
+        );
+      }
+      return Promise.resolve(new Response("[]", { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { erasureBodies };
+  }
+
+  it("asks the mediador first, then drops the operations here", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Teste" }));
+    const scopeIds = e.replication
+      .export({})
+      .filter((op) => op.scope === "p1")
+      .map((op) => op.id);
+    const { erasureBodies } = stubWithErasure();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+    await settle(result);
+    const ready = result.current;
+    if (ready.status !== "ready") throw new Error("unreachable");
+
+    const outcome = await act(async () => ready.erase(scopeIds));
+
+    expect(outcome).toEqual({ ok: true });
+    expect(erasureBodies).toEqual([{ opIds: scopeIds }]);
+    expect(e.replication.export({}).filter((op) => op.scope === "p1")).toEqual([]);
+  });
+
+  it("keeps the operations when the mediador refuses, rather than dropping them locally", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Teste" }));
+    const scopeIds = e.replication
+      .export({})
+      .filter((op) => op.scope === "p1")
+      .map((op) => op.id);
+    stubWithErasure(false);
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+    await settle(result);
+    const ready = result.current;
+    if (ready.status !== "ready") throw new Error("unreachable");
+
+    const outcome = await act(async () => ready.erase(scopeIds));
+
+    expect(outcome).toEqual({
+      ok: false,
+      error: "O mediador respondeu com erro. Nada foi perdido; a próxima tentativa envia de novo.",
+    });
+    // Nothing dropped here: the mediador would still be serving them.
+    expect(e.replication.export({}).filter((op) => op.scope === "p1")).toHaveLength(
+      scopeIds.length,
+    );
+  });
+
+  it("deletes what a tombstone the mediador already holds names, on an ordinary sync", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Teste" }));
+    const scopeIds = e.replication
+      .export({})
+      .filter((op) => op.scope === "p1")
+      .map((op) => op.id);
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (!String(url).includes("/erasures")) {
+        return Promise.resolve(new Response("[]", { status: 200 }));
+      }
+      const since = Number(new URL(String(url), "http://x").searchParams.get("since") ?? "0");
+      const rows = since === 0 ? scopeIds.map((opId, i) => ({ mark: i + 1, opId })) : [];
+      return Promise.resolve(new Response(JSON.stringify(rows), { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+    await settle(result);
+
+    // Erased on another device; this one learns of it by draining the list.
+    expect(e.replication.export({}).filter((op) => op.scope === "p1")).toEqual([]);
+    // The version vector is untouched, so these are never asked for again.
+    expect(e.replication.vv()["aparelho-1"]).toBe(scopeIds.length);
   });
 });

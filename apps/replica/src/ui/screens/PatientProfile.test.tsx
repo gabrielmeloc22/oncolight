@@ -1,4 +1,11 @@
-import { attribute, createEngine, memoryStore, type OpDraft } from "@multi-class-crdt/engine";
+import {
+  attribute,
+  createEngine,
+  memoryStore,
+  type OpDraft,
+  type OpId,
+  WORKSPACE,
+} from "@multi-class-crdt/engine";
 import {
   blankSessionDraft,
   changeStatus,
@@ -11,8 +18,9 @@ import {
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EngineTestProvider } from "../../engine-context.js";
+import { type EraseOutcome, type SyncState, SyncTestProvider } from "../../sync-context.js";
 import { PatientProfile } from "./PatientProfile.js";
 
 type Engine = Awaited<ReturnType<typeof createEngine>>;
@@ -26,9 +34,27 @@ async function recordSessionOn(e: Engine, date: string): Promise<string> {
   return session.entity.id;
 }
 
+type Erase = (opIds: readonly OpId[]) => Promise<EraseOutcome>;
+
+/** The screen reads sync state for the erasure action; these tests are about everything else. */
+function syncState(erase: Erase): SyncState {
+  return {
+    status: "ready",
+    pendingToPublish: 0,
+    divergences: [],
+    gaps: {},
+    unreadable: 0,
+    syncing: false,
+    lastError: null,
+    syncNow: async () => {},
+    erase,
+  };
+}
+
 async function mount(
   status: "in_treatment" | "completed" | "deceased" | "unresolved",
   seed?: (e: Engine) => Promise<void>,
+  erase: Erase = async () => ({ ok: true }),
 ) {
   const e = await createEngine({
     store: memoryStore(),
@@ -47,9 +73,11 @@ async function mount(
   render(
     <MemoryRouter initialEntries={["/patients/p1"]}>
       <EngineTestProvider engine={e}>
-        <Routes>
-          <Route path="/patients/:id" element={<PatientProfile />} />
-        </Routes>
+        <SyncTestProvider state={syncState(erase)}>
+          <Routes>
+            <Route path="/patients/:id" element={<PatientProfile />} />
+          </Routes>
+        </SyncTestProvider>
       </EngineTestProvider>
     </MemoryRouter>,
   );
@@ -148,9 +176,11 @@ describe("PatientProfile, a contradictory status", () => {
     render(
       <MemoryRouter initialEntries={["/patients/p1"]}>
         <EngineTestProvider engine={a}>
-          <Routes>
-            <Route path="/patients/:id" element={<PatientProfile />} />
-          </Routes>
+          <SyncTestProvider state={syncState(async () => ({ ok: true }))}>
+            <Routes>
+              <Route path="/patients/:id" element={<PatientProfile />} />
+            </Routes>
+          </SyncTestProvider>
         </EngineTestProvider>
       </MemoryRouter>,
     );
@@ -276,9 +306,11 @@ describe("PatientProfile and an absorbed record", () => {
     render(
       <MemoryRouter initialEntries={[path]}>
         <EngineTestProvider engine={e}>
-          <Routes>
-            <Route path="/patients/:id" element={<PatientProfile />} />
-          </Routes>
+          <SyncTestProvider state={syncState(async () => ({ ok: true }))}>
+            <Routes>
+              <Route path="/patients/:id" element={<PatientProfile />} />
+            </Routes>
+          </SyncTestProvider>
         </EngineTestProvider>
       </MemoryRouter>,
     );
@@ -302,5 +334,77 @@ describe("PatientProfile and an absorbed record", () => {
     await mountAt("/patients/p1", decideSamePatient("p2", "p1"));
     expect(screen.getByRole("heading", { name: "Ana Beatriz" })).toBeDefined();
     expect(screen.queryByText(/foi unificado com este/)).toBeNull();
+  });
+});
+
+describe("PatientProfile erasure", () => {
+  async function openErasure(erase: Erase) {
+    const e = await mount("in_treatment", undefined, erase);
+    await userEvent.click(screen.getByRole("button", { name: "Apagar este cadastro" }));
+    return e;
+  }
+
+  it("says what erasure reaches and what it does not, before anything is apagado", async () => {
+    await openErasure(async () => ({ ok: true }));
+
+    const notice = screen.getByText(/Apagar não é corrigir/);
+    expect(notice.textContent).toContain("nenhum aparelho novo vai recebê-lo");
+    expect(notice.textContent).toContain("na próxima vez que se conectarem");
+    // The honest limit: a device that never comes back keeps what it has.
+    expect(notice.textContent).toContain("nunca mais se conectar continua com o que já tinha");
+    expect(notice.textContent).toContain("fotos tiradas neste aparelho ficam guardadas nele");
+  });
+
+  it("requires a reason before it will erase", async () => {
+    const erase = vi.fn<Erase>(async () => ({ ok: true }));
+    await openErasure(erase);
+
+    const confirm = screen.getByRole("button", { name: "Confirmar apagamento" });
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+
+    await userEvent.type(screen.getByLabelText("Motivo do apagamento"), "   ");
+    expect(
+      screen.getByRole("button", { name: "Confirmar apagamento" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(erase).not.toHaveBeenCalled();
+  });
+
+  it("names every operation in the patient's scope, the content key included", async () => {
+    const erase = vi.fn<Erase>(async () => ({ ok: true }));
+    const e = await openErasure(erase);
+    const scopeIds = e.replication
+      .export({})
+      .filter((op) => op.scope === "p1")
+      .map((op) => op.id);
+
+    await userEvent.type(screen.getByLabelText("Motivo do apagamento"), "Cadastro duplicado.");
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar apagamento" }));
+
+    expect(erase).toHaveBeenCalledOnce();
+    expect([...(erase.mock.calls[0]?.[0] ?? [])].sort()).toEqual([...scopeIds].sort());
+  });
+
+  it("records who erased and why, in the workspace scope so it outlives the record", async () => {
+    const e = await openErasure(async () => ({ ok: true }));
+
+    await userEvent.type(screen.getByLabelText("Motivo do apagamento"), "Cadastro duplicado.");
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar apagamento" }));
+
+    const record = e.replication.export({}).find((op) => op.entity.kind === "erasure");
+    if (record?.type !== "event") throw new Error("expected an erasure event");
+    expect(record.scope).toBe(WORKSPACE);
+    expect(record.entity.id).toBe("p1");
+    expect(record.actor).toBe("ana");
+    expect(record.payload).toEqual({ reason: "Cadastro duplicado." });
+  });
+
+  it("keeps the record on screen and says why when the mediador refuses", async () => {
+    await openErasure(async () => ({ ok: false, error: "O mediador respondeu com erro." }));
+
+    await userEvent.type(screen.getByLabelText("Motivo do apagamento"), "Cadastro duplicado.");
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar apagamento" }));
+
+    expect(screen.getByRole("alert").textContent).toBe("O mediador respondeu com erro.");
+    expect(screen.getByRole("heading", { name: "Ana Beatriz" })).toBeDefined();
   });
 });

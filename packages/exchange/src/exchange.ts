@@ -11,6 +11,8 @@ export type { Divergence, ImportResult, VersionVector };
 export type PullResult = ImportResult & {
   /** Rows skipped because they couldn't be opened. Counted, never silently dropped. */
   readonly unreadable: number;
+  /** Operations this replica held and deleted because the mediador had tombstoned them. */
+  readonly erased: number;
 };
 
 /** Thrown when a drain fails partway through, carrying counts from the pages that already succeeded. */
@@ -28,10 +30,18 @@ export class PullInterruptedError extends Error {
  * `lastPublishedVV` is the caller's causal position, fed back into
  * `export()`. `lastMark` is the server's arrival order, fed into
  * `GET /log?since=`, so the server only ever counts rows.
+ * `lastTombstoneMark` is the same idea over the erasure list, which has its own
+ * order: a tombstone is recorded long after the operation it names arrived.
  */
+export type Cursor = {
+  readonly lastPublishedVV: VersionVector;
+  readonly lastMark: number;
+  readonly lastTombstoneMark: number;
+};
+
 export type CursorStore = {
-  read(): Promise<{ lastPublishedVV: VersionVector; lastMark: number }>;
-  write(next: { lastPublishedVV: VersionVector; lastMark: number }): Promise<void>;
+  read(): Promise<Cursor>;
+  write(next: Cursor): Promise<void>;
 };
 
 /** Max operations per `publish()` POST. */
@@ -54,6 +64,9 @@ export type ExchangeDeps = {
 
 /** Row shape returned by `GET /log?since=`: a mark and an opaque payload. */
 type LogRow = { readonly mark: number; readonly payload: string };
+
+/** Row shape returned by `GET /erasures?since=`. An op id is all an erasure needs. */
+type TombstoneRow = { readonly mark: number; readonly opId: string };
 
 /** Dedup key for a `Divergence`: excludes `ops` since it names the same competing operations either time. */
 function divergenceKey(d: Divergence): string {
@@ -100,6 +113,7 @@ function advancePublished(vv: VersionVector, sent: readonly Op[]): VersionVector
 export function createExchange(deps: ExchangeDeps): {
   publish(): Promise<{ published: number }>;
   requestSince(): Promise<PullResult>;
+  erase(opIds: readonly string[]): Promise<{ erased: number }>;
 } {
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const authHeader = { Authorization: `Bearer ${deps.token}` };
@@ -131,10 +145,27 @@ export function createExchange(deps: ExchangeDeps): {
         }
 
         lastPublishedVV = advancePublished(lastPublishedVV, batch);
-        await deps.cursors.write({ lastPublishedVV, lastMark: cursor.lastMark });
+        await deps.cursors.write({ ...cursor, lastPublishedVV });
         published += batch.length;
       }
       return { published };
+    },
+
+    /**
+     * Asks the mediador to stop carrying these operations and to refuse them if
+     * they are ever pushed again. The caller drops its own copies; every other
+     * device drops theirs on its next `requestSince()`.
+     */
+    async erase(opIds) {
+      const res = await fetchFn(`${deps.baseUrl}/erasures`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeader },
+        body: JSON.stringify({ opIds }),
+      });
+      if (!res.ok) {
+        throw new Error(`exchange: erasure failed with status ${res.status}`);
+      }
+      return (await res.json()) as { erased: number };
     },
 
     async requestSince() {
@@ -142,6 +173,7 @@ export function createExchange(deps: ExchangeDeps): {
       let applied = 0;
       let duplicates = 0;
       let unreadable = 0;
+      let erased = 0;
       let gaps: ImportResult["gaps"] = {};
       const divergences: Divergence[] = [];
       const seenDivergences = new Set<string>();
@@ -195,8 +227,37 @@ export function createExchange(deps: ExchangeDeps): {
           // Folds pulled ops' vv into `lastPublishedVV`, or a later publish()
           // re-offers every op another replica ever wrote.
           const advanced = incoming.reduce((acc, op) => joinVV(acc, op.vv), cursor.lastPublishedVV);
-          cursor = { lastPublishedVV: advanced, lastMark: highestMark };
+          cursor = { ...cursor, lastPublishedVV: advanced, lastMark: highestMark };
           // Written per page: a failure on the next page leaves the cursor at the last page that succeeded.
+          await deps.cursors.write(cursor);
+        }
+
+        // Drained after the log, so an operation pulled in this same cycle and
+        // already tombstoned is dropped now rather than surviving until the next.
+        // Same convention as above: only an empty page ends the drain.
+        for (;;) {
+          const res = await fetchFn(`${deps.baseUrl}/erasures?since=${cursor.lastTombstoneMark}`, {
+            headers: { ...authHeader },
+          });
+          if (!res.ok) {
+            throw new Error(`exchange: erasure pull failed with status ${res.status}`);
+          }
+
+          const rows = (await res.json()) as readonly TombstoneRow[];
+          if (rows.length === 0) break;
+
+          // The version vector keeps these positions: deleting an operation is
+          // not the same as never having seen it, or this would re-fetch them.
+          erased += await deps.replication.remove(rows.map((row) => row.opId as Op["id"]));
+
+          const highestMark = rows.reduce(
+            (max, row) => Math.max(max, row.mark),
+            cursor.lastTombstoneMark,
+          );
+          if (!Number.isFinite(highestMark) || highestMark <= cursor.lastTombstoneMark) {
+            throw new Error("exchange: erasure pull made no progress on a non-empty page");
+          }
+          cursor = { ...cursor, lastTombstoneMark: highestMark };
           await deps.cursors.write(cursor);
         }
       } catch (cause) {
@@ -206,9 +267,10 @@ export function createExchange(deps: ExchangeDeps): {
           gaps,
           divergences,
           unreadable,
+          erased,
         });
       }
-      return { applied, duplicates, gaps, divergences, unreadable };
+      return { applied, duplicates, gaps, divergences, unreadable, erased };
     },
   };
 }

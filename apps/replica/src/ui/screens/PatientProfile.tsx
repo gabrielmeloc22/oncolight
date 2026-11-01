@@ -4,13 +4,16 @@ import {
   deathRetraction,
   patientIdentities,
   patientProfile,
+  patientScopeOpIds,
+  recordErasure,
   retractDeath,
   sessionList,
 } from "@multi-class-crdt/schema-oncolight";
 import { Plus } from "lucide-react";
 import { useMemo, useState } from "react";
-import { Link, Navigate, useLocation, useParams } from "react-router";
+import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { useProjection, useRecord } from "../../engine-context.js";
+import { useSyncState } from "../../sync-context.js";
 import { BackLink } from "../BackLink.js";
 
 /** dd/mm from an ISO date, without dragging a locale into the render. */
@@ -26,6 +29,17 @@ const STATUS_LABELS: Record<string, string> = {
   deceased: "Óbito registrado",
   unresolved: "Situação não reconhecida",
 };
+
+/**
+ * States exactly what erasure reaches and what it does not. Every clause here is
+ * a claim the system can keep: nothing about a device that keeps a copy and lies.
+ */
+const ERASURE_NOTICE =
+  "Apagar não é corrigir. O registro sai do mediador, e nenhum aparelho novo vai recebê-lo. " +
+  "Os aparelhos que já têm esse registro apagam a parte deles na próxima vez que se " +
+  "conectarem — um aparelho que nunca mais se conectar continua com o que já tinha. " +
+  "As fotos tiradas neste aparelho ficam guardadas nele e não são apagadas por aqui. " +
+  "Fica registrado quem apagou, quando e por quê.";
 
 const ABSORBED_NOTICE =
   "O cadastro que você abriu foi unificado com este, porque alguém confirmou que são a mesma " +
@@ -51,7 +65,31 @@ export function PatientProfile() {
   const [confirmingDeath, setConfirmingDeath] = useState(false);
   const [confirmingRetraction, setConfirmingRetraction] = useState(false);
   const [retractionReason, setRetractionReason] = useState("");
+  const [confirmingErasure, setConfirmingErasure] = useState(false);
+  const [erasureReason, setErasureReason] = useState("");
+  const [erasureError, setErasureError] = useState<string | null>(null);
+  const [erasing, setErasing] = useState(false);
+  const sync = useSyncState();
+  // Read before the erasure, since afterwards there is nothing in this scope to read.
+  const scopeOpIds = useProjection(patientScopeOpIds(id));
+  const navigate = useNavigate();
   const today = useMemo(() => new Date(), []);
+
+  async function erasePatient() {
+    if (sync.status !== "ready") return;
+    setErasing(true);
+    setErasureError(null);
+    // Recorded first and in the workspace scope, so the trace is committed
+    // before the operations it accounts for are gone. Erasure is not correction.
+    await record.commit(recordErasure(id, erasureReason));
+    const outcome = await sync.erase(scopeOpIds);
+    setErasing(false);
+    if (!outcome.ok) {
+      setErasureError(outcome.error);
+      return;
+    }
+    navigate("/patients", { replace: true });
+  }
 
   // The absorbed record is never shown on its own: every link to it, saved or typed,
   // lands on the record that stands. Its own operations are untouched in the log.
@@ -266,6 +304,36 @@ export function PatientProfile() {
         <Link to={`/patients/${id}/history`} className="block text-center text-sm text-brand-600">
           Ver histórico de alterações
         </Link>
+
+        <div className="rounded-card border border-border bg-surface p-4">
+          <h2 className="mb-3 text-sm text-text-muted">Apagar o cadastro</h2>
+          {confirmingErasure ? (
+            <div className="rounded-xl border border-status-deceased/30 bg-status-deceased/5 p-3">
+              <p className="mb-3 text-sm">{ERASURE_NOTICE}</p>
+              <label htmlFor="erasure-reason" className="mb-1 block text-sm text-text-muted">
+                Motivo do apagamento
+              </label>
+              <textarea
+                id="erasure-reason"
+                value={erasureReason}
+                onChange={(e) => setErasureReason(e.target.value)}
+                className="mb-3 h-20 w-full rounded-xl border border-border p-2 text-sm"
+              />
+              {erasureError && (
+                <p role="alert" className="mb-3 text-sm text-status-deceased">
+                  {erasureError}
+                </p>
+              )}
+              <Action
+                label={erasing ? "Apagando..." : "Confirmar apagamento"}
+                disabled={erasing || erasureReason.trim() === ""}
+                onClick={erasePatient}
+              />
+            </div>
+          ) : (
+            <Action label="Apagar este cadastro" onClick={() => setConfirmingErasure(true)} />
+          )}
+        </div>
       </section>
     </div>
   );

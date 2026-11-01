@@ -6,6 +6,8 @@ type CursorRow = {
   readonly id: "cursor";
   readonly lastPublishedVV: VersionVector;
   readonly lastMark: number;
+  /** Absent on a row written before erasures existed, hence the read's fallback. */
+  readonly lastTombstoneMark?: number;
 };
 
 // One fixed row — one cursor per replica, since this only syncs with a single mediador.
@@ -25,9 +27,15 @@ export function dexieCursorStore(name = "oncolight-sync"): CursorStore {
   return {
     async read() {
       const row = await db.meta.get(ROW_ID);
+      // Starting a known cursor's tombstone mark at 0 re-drains the whole erasure
+      // list once, which is idempotent: removing an operation already gone is a no-op.
       return row
-        ? { lastPublishedVV: row.lastPublishedVV, lastMark: row.lastMark }
-        : { lastPublishedVV: EMPTY_VV, lastMark: 0 };
+        ? {
+            lastPublishedVV: row.lastPublishedVV,
+            lastMark: row.lastMark,
+            lastTombstoneMark: row.lastTombstoneMark ?? 0,
+          }
+        : { lastPublishedVV: EMPTY_VV, lastMark: 0, lastTombstoneMark: 0 };
     },
     async write(next) {
       await db.meta.put({ id: ROW_ID, ...next });

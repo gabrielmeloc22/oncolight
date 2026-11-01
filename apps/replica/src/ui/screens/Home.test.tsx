@@ -117,6 +117,7 @@ describe("Home", () => {
         syncing: false,
         lastError: null,
         syncNow: async () => {},
+        erase: async () => ({ ok: true }),
         ...overrides,
       };
     }

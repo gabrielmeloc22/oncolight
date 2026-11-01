@@ -97,8 +97,13 @@ function fakeReplication(initial: readonly Op[], divergencesPerImport: readonly 
   };
 }
 
-function memoryCursors(initial: { lastPublishedVV: VersionVector; lastMark: number }): CursorStore {
-  let state = initial;
+/** `lastTombstoneMark` defaults, so a test that doesn't care about erasures need not name it. */
+function memoryCursors(initial: {
+  lastPublishedVV: VersionVector;
+  lastMark: number;
+  lastTombstoneMark?: number;
+}): CursorStore {
+  let state = { lastTombstoneMark: 0, ...initial };
   return {
     async read() {
       return state;
@@ -107,6 +112,17 @@ function memoryCursors(initial: { lastPublishedVV: VersionVector; lastMark: numb
       state = next;
     },
   };
+}
+
+/**
+ * Answers the erasure drain with an empty page, leaving everything else to
+ * `inner`. A test about the log keeps asserting on `inner`'s calls alone.
+ */
+function withEmptyErasures(inner: ReturnType<typeof vi.fn>): typeof globalThis.fetch {
+  return ((url: string, init?: RequestInit) =>
+    String(url).includes("/erasures")
+      ? Promise.resolve(okResponse([]))
+      : inner(url, init)) as unknown as typeof globalThis.fetch;
 }
 
 function okResponse(body: unknown = {}): Response {
@@ -135,7 +151,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const result = await exchange.publish();
@@ -162,7 +178,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     await exchange.publish();
@@ -185,12 +201,16 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     await expect(exchange.publish()).rejects.toThrow("network down");
 
-    expect(await cursors.read()).toEqual({ lastPublishedVV: {}, lastMark: 0 });
+    expect(await cursors.read()).toEqual({
+      lastPublishedVV: {},
+      lastMark: 0,
+      lastTombstoneMark: 0,
+    });
   });
 
   it("keeps an operation committed mid-publish exportable afterwards", async () => {
@@ -210,7 +230,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const publishing = exchange.publish();
@@ -246,7 +266,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const result = await exchange.requestSince();
@@ -286,7 +306,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const result = await exchange.requestSince();
@@ -319,7 +339,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const result = await exchange.requestSince();
@@ -331,6 +351,7 @@ describe("createExchange", () => {
       gaps: { totalOps: 0 },
       divergences: [],
       unreadable: 0,
+      erased: 0,
     });
     expect((await cursors.read()).lastMark).toBe(0);
   });
@@ -346,7 +367,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     await expect(exchange.requestSince()).rejects.toThrow("network down");
@@ -365,7 +386,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const first = await exchange.publish();
@@ -387,7 +408,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     await exchange.publish();
@@ -420,7 +441,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     await exchange.requestSince();
@@ -447,7 +468,7 @@ describe("createExchange", () => {
         baseUrl: "https://mediador.local",
         seal: jsonSeal,
         open: jsonOpen,
-        fetch: fetchMock,
+        fetch: withEmptyErasures(fetchMock),
         publishBatchSize: 2,
       });
 
@@ -480,7 +501,7 @@ describe("createExchange", () => {
         baseUrl: "https://mediador.local",
         seal: jsonSeal,
         open: jsonOpen,
-        fetch: fetchMock,
+        fetch: withEmptyErasures(fetchMock),
         publishBatchSize: 2,
       });
 
@@ -503,7 +524,7 @@ describe("createExchange", () => {
         baseUrl: "https://mediador.local",
         seal: jsonSeal,
         open: jsonOpen,
-        fetch: fetchMock,
+        fetch: withEmptyErasures(fetchMock),
         publishBatchSize: 500,
       });
 
@@ -553,7 +574,7 @@ describe("createExchange", () => {
         baseUrl: "https://mediador.local",
         seal: jsonSeal,
         open: jsonOpen,
-        fetch: fetchMock,
+        fetch: withEmptyErasures(fetchMock),
         publishBatchSize: 5,
       });
 
@@ -584,7 +605,7 @@ describe("createExchange", () => {
         baseUrl: "https://mediador.local",
         seal: jsonSeal,
         open: jsonOpen,
-        fetch: fetchMock,
+        fetch: withEmptyErasures(fetchMock),
         publishBatchSize: 5,
       });
 
@@ -622,7 +643,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const result = await exchange.requestSince();
@@ -654,7 +675,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: async () => ({ unreadable: true }),
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const result = await exchange.requestSince();
@@ -683,7 +704,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const failure = await exchange.requestSince().then(
@@ -712,7 +733,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     await expect(exchange.requestSince()).rejects.toThrow(/no progress/);
@@ -732,7 +753,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     await expect(exchange.requestSince()).rejects.toThrow(/no progress/);
@@ -765,7 +786,7 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const result = await exchange.requestSince();
@@ -801,11 +822,169 @@ describe("createExchange", () => {
       baseUrl: "https://mediador.local",
       seal: jsonSeal,
       open: jsonOpen,
-      fetch: fetchMock,
+      fetch: withEmptyErasures(fetchMock),
     });
 
     const result = await exchange.requestSince();
 
     expect(result.divergences).toEqual(divergences);
+  });
+});
+
+describe("createExchange erasures", () => {
+  /** Routes the log drain to one empty page and the erasure drain to `pages`. */
+  function erasureFetch(pages: readonly (readonly { mark: number; opId: string }[])[]) {
+    let next = 0;
+    return vi.fn((url: string) => {
+      if (!String(url).includes("/erasures")) return Promise.resolve(okResponse([]));
+      const page = pages[next++] ?? [];
+      return Promise.resolve(okResponse(page));
+    });
+  }
+
+  function exchangeWith(
+    engine: ReturnType<typeof fakeReplication>,
+    cursors: CursorStore,
+    fetchMock: ReturnType<typeof vi.fn>,
+  ) {
+    return createExchange({
+      replication: engine.port,
+      cursors,
+      token: "tok",
+      baseUrl: "https://mediador.local",
+      seal: jsonSeal,
+      open: jsonOpen,
+      fetch: fetchMock as unknown as typeof globalThis.fetch,
+    });
+  }
+
+  it("deletes the operations the mediador has tombstoned", async () => {
+    const engine = fakeReplication([fakeOp("1", "a", 1), fakeOp("2", "a", 2)]);
+    const cursors = memoryCursors({ lastPublishedVV: { a: 2 }, lastMark: 9 });
+    const exchange = exchangeWith(engine, cursors, erasureFetch([[{ mark: 1, opId: "1" }]]));
+
+    const result = await exchange.requestSince();
+
+    expect(result.erased).toBe(1);
+    expect(engine.ops().map((o) => o.id)).toEqual(["2"]);
+    expect((await cursors.read()).lastTombstoneMark).toBe(1);
+  });
+
+  it("keeps the published cursor, so an erased operation is never re-offered", async () => {
+    const engine = fakeReplication([fakeOp("1", "a", 1), fakeOp("2", "a", 2)]);
+    const cursors = memoryCursors({ lastPublishedVV: { a: 2 }, lastMark: 4 });
+    const exchange = exchangeWith(engine, cursors, erasureFetch([[{ mark: 1, opId: "1" }]]));
+
+    await exchange.requestSince();
+
+    // Erasing is not un-seeing: retracting this would make the replica ask for
+    // the operation again, and publish() re-offer what it still holds.
+    const cursor = await cursors.read();
+    expect(cursor.lastPublishedVV).toEqual({ a: 2 });
+    expect(cursor.lastMark).toBe(4);
+  });
+
+  it("drains the erasure pages until one comes back empty", async () => {
+    const engine = fakeReplication([fakeOp("1", "a", 1), fakeOp("2", "a", 2), fakeOp("3", "a", 3)]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    // A short page is not the end: only the empty one ends the drain.
+    const exchange = exchangeWith(
+      engine,
+      cursors,
+      erasureFetch([
+        [
+          { mark: 1, opId: "1" },
+          { mark: 2, opId: "2" },
+        ],
+        [{ mark: 3, opId: "3" }],
+      ]),
+    );
+
+    const result = await exchange.requestSince();
+
+    expect(result.erased).toBe(3);
+    expect(engine.ops()).toEqual([]);
+    expect((await cursors.read()).lastTombstoneMark).toBe(3);
+  });
+
+  it("leaves the tombstone cursor where it was when a page fails", async () => {
+    const engine = fakeReplication([fakeOp("1", "a", 1)]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const fetchMock = vi.fn((url: string) =>
+      String(url).includes("/erasures")
+        ? Promise.resolve({ ok: false, status: 503 } as Response)
+        : Promise.resolve(okResponse([])),
+    );
+    const exchange = exchangeWith(engine, cursors, fetchMock);
+
+    await expect(exchange.requestSince()).rejects.toThrow(PullInterruptedError);
+
+    expect((await cursors.read()).lastTombstoneMark).toBe(0);
+    expect(engine.ops().map((o) => o.id)).toEqual(["1"]);
+  });
+
+  it("keeps the progress of erasure pages that succeeded before one failed", async () => {
+    const engine = fakeReplication([fakeOp("1", "a", 1), fakeOp("2", "a", 2)]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    let erasureCalls = 0;
+    const fetchMock = vi.fn((url: string) => {
+      if (!String(url).includes("/erasures")) return Promise.resolve(okResponse([]));
+      erasureCalls++;
+      return erasureCalls === 1
+        ? Promise.resolve(okResponse([{ mark: 1, opId: "1" }]))
+        : Promise.resolve({ ok: false, status: 500 } as Response);
+    });
+    const exchange = exchangeWith(engine, cursors, fetchMock);
+
+    await expect(exchange.requestSince()).rejects.toThrow(PullInterruptedError);
+
+    // The first page is not re-drained on the next attempt.
+    expect((await cursors.read()).lastTombstoneMark).toBe(1);
+    expect(engine.ops().map((o) => o.id)).toEqual(["2"]);
+  });
+
+  it("counts only the tombstones naming an operation this replica still held", async () => {
+    const engine = fakeReplication([fakeOp("1", "a", 1)]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const exchange = exchangeWith(
+      engine,
+      cursors,
+      erasureFetch([
+        [
+          { mark: 1, opId: "1" },
+          { mark: 2, opId: "never-arrived-here" },
+        ],
+      ]),
+    );
+
+    const result = await exchange.requestSince();
+
+    expect(result.erased).toBe(1);
+    expect((await cursors.read()).lastTombstoneMark).toBe(2);
+  });
+
+  it("asks the mediador to erase, with the bearer token", async () => {
+    const engine = fakeReplication([]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const fetchMock = vi.fn().mockResolvedValue(okResponse({ erased: 2 }));
+    const exchange = exchangeWith(engine, cursors, fetchMock);
+
+    const result = await exchange.erase(["1", "2"]);
+
+    expect(result).toEqual({ erased: 2 });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://mediador.local/erasures");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer tok");
+    expect(JSON.parse(init.body as string)).toEqual({ opIds: ["1", "2"] });
+  });
+
+  it("reports a refused erasure rather than claiming it happened", async () => {
+    const engine = fakeReplication([]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401 } as Response);
+    const exchange = exchangeWith(engine, cursors, fetchMock);
+
+    await expect(exchange.erase(["1"])).rejects.toThrow("status 401");
   });
 });

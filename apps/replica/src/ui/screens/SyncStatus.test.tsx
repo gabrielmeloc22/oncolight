@@ -23,6 +23,7 @@ function ready(overrides: Partial<ReadyState> = {}): SyncState {
     syncing: false,
     lastError: null,
     syncNow: vi.fn().mockResolvedValue(undefined),
+    erase: async () => ({ ok: true }),
     ...overrides,
   };
 }
