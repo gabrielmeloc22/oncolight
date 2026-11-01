@@ -108,8 +108,15 @@ const NO_OPS: readonly Op[] = [];
 export async function createEngine(deps: EngineDeps): Promise<Engine> {
   const now = deps.now ?? (() => Date.now());
   const ops: Op[] = [...(await deps.store.all())];
+  // Erased operations, which the log no longer holds. Reloaded here rather than
+  // rebuilt from `ops`, because `ops` is exactly what no longer mentions them.
+  const removedOps = await deps.store.removed();
   const knownIds = new Set<string>(ops.map((o) => o.id));
+  // Still known and still in the vector after a reopen: an erased operation was
+  // seen and discarded, so a peer handing it back is a duplicate, not news.
+  for (const r of removedOps) knownIds.add(r.id);
   let vv: VersionVector = ops.reduce<VersionVector>((acc, o) => joinVV(acc, o.vv), EMPTY_VV);
+  for (const r of removedOps) vv = joinVV(vv, { [r.replica]: r.seq });
   // Derived from `ops`: kept in step below, never read as the source of truth.
   const byScope = groupByScope(ops);
 
@@ -122,8 +129,12 @@ export async function createEngine(deps: EngineDeps): Promise<Engine> {
   }
 
   // A position received and then deleted is not a position missing, and `computeGaps`
-  // counts what the log holds.
+  // counts what the log holds. Seeded from storage, or every erasure would come
+  // back as a phantom gap on the next reopen.
   const deletedPerReplica = new Map<string, number>();
+  for (const r of removedOps) {
+    deletedPerReplica.set(r.replica, (deletedPerReplica.get(r.replica) ?? 0) + 1);
+  }
 
   /**
    * Deletes from the log and from everything derived from it. `knownIds` keeps the

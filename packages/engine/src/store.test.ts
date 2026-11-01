@@ -44,3 +44,46 @@ describe("memoryStore.remove", () => {
     expect(await ids(s)).toEqual(["2"]);
   });
 });
+
+describe("memoryStore residue", () => {
+  it("records the replica and position of what it actually deleted", async () => {
+    const s = memoryStore([op("1"), op("2", "b", 7)]);
+
+    await s.remove(["2" as OpId]);
+
+    expect(await s.removed()).toEqual([{ id: "2", replica: "b", seq: 7 }]);
+  });
+
+  it("records nothing for an id it never held", async () => {
+    const s = memoryStore([op("1")]);
+
+    await s.remove(["9" as OpId]);
+
+    // The residue comes from the row that was there, never from the request.
+    expect(await s.removed()).toEqual([]);
+  });
+
+  it("keeps one entry however many times the same id is removed", async () => {
+    const s = memoryStore([op("1")]);
+
+    await s.remove(["1" as OpId]);
+    await s.remove(["1" as OpId]);
+    await s.remove(["1" as OpId]);
+
+    expect(await s.removed()).toEqual([{ id: "1", replica: "a", seq: 1 }]);
+  });
+
+  it("starts with no residue", async () => {
+    expect(await memoryStore([op("1")]).removed()).toEqual([]);
+  });
+
+  it("records one entry for an operation the log happens to hold twice", async () => {
+    // `append` does not deduplicate, so the same id can sit in the log twice;
+    // counting its residue twice would under-report gaps by one forever.
+    const s = memoryStore([op("1"), op("1")]);
+
+    await s.remove(["1" as OpId]);
+
+    expect(await s.removed()).toEqual([{ id: "1", replica: "a", seq: 1 }]);
+  });
+});

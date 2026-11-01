@@ -4,7 +4,7 @@ import { WORKSPACE } from "./ids.js";
 import { amend, attribute, decideIdentity, event, type Op } from "./op.js";
 import { attributesOf, eventsOf, type Projection } from "./projection.js";
 import type { Schema } from "./schema.js";
-import { memoryStore } from "./store.js";
+import { memoryStore, type OpStore } from "./store.js";
 
 const schema: Schema = {
   entities: {
@@ -986,5 +986,103 @@ describe("replication.remove", () => {
 
     expect(r.applied).toBe(1);
     expect(r.gaps).toEqual({});
+  });
+});
+
+describe("replication.remove across a reopen", () => {
+  const logOf = (e: Engine) => e.replication.export({});
+
+  /** A new engine over a store that is already carrying history — a restart. */
+  function reopen(store: OpStore, replica = "b") {
+    return createEngine({
+      store,
+      schema,
+      actor: "ana" as never,
+      replica: replica as never,
+      now: () => 1_000,
+    });
+  }
+
+  /**
+   * Three operations from "a", of which the middle one is erased on "b", plus a
+   * fourth that "a" wrote afterwards and "b" has not seen.
+   */
+  async function erasedMiddleOp(): Promise<{
+    store: OpStore;
+    batch: readonly Op[];
+    later: readonly Op[];
+  }> {
+    const source = await engine("a");
+    await source.record.commit([
+      attribute(patient, "p1", "name", "Ana 1"),
+      attribute(patient, "p1", "name", "Ana 2"),
+      attribute(patient, "p1", "name", "Ana 3"),
+    ]);
+    const batch = source.replication.export({});
+    const store = memoryStore();
+    const target = await reopen(store);
+    await target.replication.import(batch);
+    await target.replication.remove([batch[1]!.id]);
+    await source.record.commit([attribute(patient, "p1", "name", "Ana 4")]);
+    const later = source.replication.export({ a: batch.length });
+    return { store, batch, later };
+  }
+
+  it("reports no gap for an erased position after the store is reopened", async () => {
+    const { store, later } = await erasedMiddleOp();
+
+    const reopened = await reopen(store);
+    // A later operation, never the erased batch: re-importing that batch could
+    // re-apply the erased operation and refill the count, hiding the gap.
+    const r = await reopened.replication.import(later);
+
+    expect(logOf(reopened)).toHaveLength(3);
+    // The erased position is accounted for, not counted as still missing.
+    expect(r.gaps).toEqual({});
+  });
+
+  it("still treats an erased operation as a duplicate after the store is reopened", async () => {
+    const { store, batch } = await erasedMiddleOp();
+
+    const reopened = await reopen(store);
+    const r = await reopened.replication.import(batch);
+
+    expect(r).toMatchObject({ applied: 0, duplicates: 3 });
+    expect(logOf(reopened)).toHaveLength(2);
+    expect(logOf(reopened).some((o) => o.id === batch[1]!.id)).toBe(false);
+  });
+
+  it("keeps the erased operation's position in the version vector after a reopen", async () => {
+    const source = await engine("a");
+    await source.record.commit([
+      attribute(patient, "p1", "name", "Ana 1"),
+      attribute(patient, "p1", "name", "Ana 2"),
+    ]);
+    const batch = source.replication.export({});
+    const store = memoryStore();
+    const target = await reopen(store);
+    await target.replication.import(batch);
+    // The last operation, so no surviving operation still carries its position:
+    // this is the only case where a reopen could silently retract the vector.
+    await target.replication.remove([batch[1]!.id]);
+    expect(target.replication.vv()).toEqual({ a: 2 });
+
+    const reopened = await reopen(store);
+
+    // Erasing is not un-seeing: the position stays claimed, so no peer is ever
+    // asked for that operation again.
+    expect(reopened.replication.vv()).toEqual({ a: 2 });
+  });
+
+  it("counts an erasure once however many times it is applied", async () => {
+    const { store, batch } = await erasedMiddleOp();
+    const again = await reopen(store);
+
+    // The tombstone drain re-offers the same ids on every sync.
+    expect(await again.replication.remove([batch[1]!.id])).toBe(0);
+    const reopened = await reopen(store);
+
+    expect(await reopened.replication.import(batch)).toMatchObject({ gaps: {} });
+    expect((await store.removed()).filter((r) => r.id === batch[1]!.id)).toHaveLength(1);
   });
 });
