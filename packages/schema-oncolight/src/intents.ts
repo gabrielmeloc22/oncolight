@@ -66,6 +66,16 @@ export function distributeKey(patientId: string, wrapped: string): OpDraft[] {
   return [event({ kind: "patientKey", id: patientId }, patientId, { wrapped })];
 }
 
+// Reserved scope, not the erased patient's: an operation in that scope would be
+// erased by the very act it records. The patient id survives in the entity ref,
+// which is the residual metadata erasure cannot take back. Correction is never
+// erasure, so this administrative act is recorded rather than performed silently.
+export function recordErasure(patientId: string, reason: string): OpDraft[] {
+  const trimmed = reason.trim();
+  if (trimmed === "") return [];
+  return [event({ kind: "erasure", id: patientId }, WORKSPACE, { reason: trimmed })];
+}
+
 // Reserved scope, not a patient's: an actor isn't about any one patient, and
 // landing in a patient's bucket would surface it on that patient's audit trail.
 export function registerActor(actorId: string, name: string): OpDraft[] {

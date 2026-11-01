@@ -7,6 +7,7 @@ import {
   type OpDraft,
   type OpId,
   type Projection,
+  WORKSPACE,
 } from "@multi-class-crdt/engine";
 import { describe, expect, it } from "vitest";
 import { type GeneralSignsPayload, UNANSWERED } from "./entities.js";
@@ -16,6 +17,7 @@ import {
   createPatient,
   distributeKey,
   draftFromSession,
+  recordErasure,
   recordSession,
   retractDeath,
   retractSession,
@@ -24,6 +26,7 @@ import {
 import {
   patientAudit,
   patientList,
+  patientScopeOpIds,
   type Recorded,
   type SessionDetail,
   sessionDetail,
@@ -33,6 +36,14 @@ import { schemaOncoLight } from "./schema.js";
 
 function eventsOfKind(ops: readonly OpDraft[], kind: string): EventDraft[] {
   return ops.filter((o): o is EventDraft => o.type === "event" && o.entity.kind === kind);
+}
+
+/** Whole-log projection: the ids of committed operations on one entity kind, whatever their scope. */
+function opIdsOfKind(kind: string): Projection<readonly OpId[]> {
+  return {
+    name: `opIdsOfKind(${kind})`,
+    fold: (ops) => ops.filter((o) => o.entity.kind === kind).map((o) => o.id),
+  };
 }
 
 // Commits drafts into a fresh engine and exposes a synchronous `project` —
@@ -448,5 +459,69 @@ describe("distributeKey", () => {
 
     expect(engine.project(patientList)).toHaveLength(1);
     expect(engine.project(patientAudit("p1"))).toHaveLength(1); // the name attribute alone
+  });
+});
+
+describe("recordErasure", () => {
+  it("records the erasure outside the erased patient's scope", () => {
+    const [op] = recordErasure("patient-1", "Cadastro criado por engano.");
+    if (!op) throw new Error("expected recordErasure to produce an operation");
+
+    expect(op.type).toBe("event");
+    expect(op.entity).toEqual({ kind: "erasure", id: "patient-1" });
+    // In the patient's scope, the record would be erased by the act it records.
+    expect(op.scope).toBe(WORKSPACE);
+    if (op.type !== "event") throw new Error("expected an event draft");
+    expect(op.payload).toEqual({ reason: "Cadastro criado por engano." });
+  });
+
+  it("trims the reason and emits nothing without one", () => {
+    const [op] = recordErasure("patient-1", "  Motivo.  ");
+    if (op?.type !== "event") throw new Error("expected an event draft");
+    expect(op.payload).toEqual({ reason: "Motivo." });
+
+    expect(recordErasure("patient-1", "")).toEqual([]);
+    expect(recordErasure("patient-1", "   ")).toEqual([]);
+  });
+
+  it("survives the erasure of every operation in the patient's scope", async () => {
+    const drafts = [
+      ...createPatient("p1", { name: "Teste" }),
+      ...distributeKey("p1", "k"),
+      ...recordErasure("p1", "Motivo."),
+    ];
+    const engine = await engineWith(drafts);
+    const inPatientScope = engine.project(patientScopeOpIds("p1"));
+
+    // The erasure record is not among the ids the erasure would name.
+    expect(inPatientScope).toHaveLength(2);
+    const [erasureId] = engine.project(opIdsOfKind("erasure"));
+    expect(erasureId).toBeDefined();
+    expect(inPatientScope).not.toContain(erasureId);
+  });
+});
+
+describe("patientScopeOpIds", () => {
+  it("names every operation in the scope, the wrapped content key included", async () => {
+    const engine = await engineWith([
+      ...createPatient("p1", { name: "Teste", recordNumber: "7" }),
+      ...distributeKey("p1", "k"),
+      ...createPatient("p2", { name: "Outro" }),
+    ]);
+
+    const ids = engine.project(patientScopeOpIds("p1"));
+    expect(ids).toHaveLength(3);
+    // The key travels in the patient's own scope, so erasing the scope takes it.
+    expect(ids).toContain(engine.project(opIdsOfKind("patientKey"))[0]);
+    // No other patient's operations come along.
+    for (const id of engine.project(patientScopeOpIds("p2"))) {
+      expect(ids).not.toContain(id);
+    }
+  });
+
+  it("is empty for a patient with no operations", async () => {
+    const engine = await engineWith(createPatient("p1", { name: "Teste" }));
+
+    expect(engine.project(patientScopeOpIds("p2"))).toEqual([]);
   });
 });

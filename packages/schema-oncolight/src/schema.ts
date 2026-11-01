@@ -48,6 +48,9 @@ export const schemaOncoLight: Schema = {
     // Carries a patient's wrapped content key through the log; not clinical data,
     // so no clinical projection may read it.
     patientKey: { fields: {} },
+    // The record that a patient's operations were erased administratively. Lives
+    // in the workspace scope, so it outlives what it names.
+    erasure: { fields: {} },
     actor: { fields: { name: A, email: A, role: A } },
   },
 };

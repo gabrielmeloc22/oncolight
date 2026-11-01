@@ -603,6 +603,29 @@ function auditSummary(op: Op): string {
   }
 }
 
+const patientScopeOpIdsCache = new Map<string, Projection<readonly OpId[]>>();
+
+/**
+ * Every operation id in a patient's scope — the exact set an erasure names. The
+ * key-distribution operation carries this patient's scope too, so erasing the
+ * scope takes the key that opens the record with it. Sorted for determinism.
+ * Memoized by id: `select` identifies projections by reference.
+ */
+export function patientScopeOpIds(patientId: string): Projection<readonly OpId[]> {
+  const existing = patientScopeOpIdsCache.get(patientId);
+  if (existing) return existing;
+
+  const p: Projection<readonly OpId[]> = {
+    name: `patientScopeOpIds(${patientId})`,
+    scope: patientId,
+    fold(ops) {
+      return ops.map((op) => op.id).sort();
+    },
+  };
+  patientScopeOpIdsCache.set(patientId, p);
+  return p;
+}
+
 const patientAuditCache = new Map<string, Projection<AuditEntry[]>>();
 
 /**
