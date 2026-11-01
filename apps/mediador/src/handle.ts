@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Db } from "./db.js";
 
 /**
- * The mediador's five endpoints, over `Request`/`Response`; `node:http`
+ * The mediador's seven endpoints, over `Request`/`Response`; `node:http`
  * adapts to it in server.ts. The payload is never parsed — dedup runs on
  * `opId` alone. Every response, including errors, carries CORS headers,
  * or a browser's fetch treats a 401/413 as a bare network failure.
@@ -146,6 +146,37 @@ function handlePull(req: Request, db: Db, url: URL): Response {
   return jsonResponse(200, db.since(mark, PULL_LIMIT));
 }
 
+type EraseRequest = { readonly opIds: readonly string[] };
+
+function isEraseRequest(value: unknown): value is EraseRequest {
+  const opIds = (value as { opIds?: unknown } | null)?.opIds;
+  return Array.isArray(opIds) && opIds.every((opId) => typeof opId === "string");
+}
+
+async function handleErase(req: Request, db: Db): Promise<Response> {
+  const replicaId = authenticate(req, db);
+  if (!replicaId) return jsonResponse(401, { error: "unauthorized" });
+
+  const body = await readJsonBody(req);
+  if (!body.ok || !isEraseRequest(body.value)) {
+    return jsonResponse(400, { error: "expected { opIds: string[] }" });
+  }
+
+  // Counts only the ids newly tombstoned, so a repeat of the same request
+  // reports zero rather than claiming to have erased them again.
+  return jsonResponse(200, db.erase(body.value.opIds));
+}
+
+function handlePullErasures(req: Request, db: Db, url: URL): Response {
+  const replicaId = authenticate(req, db);
+  if (!replicaId) return jsonResponse(401, { error: "unauthorized" });
+
+  const requested = Number(url.searchParams.get("since") ?? "0");
+  const mark = Number.isFinite(requested) ? requested : 0;
+
+  return jsonResponse(200, db.erasedSince(mark, PULL_LIMIT));
+}
+
 export async function handle(
   req: Request,
   db: Db,
@@ -183,6 +214,14 @@ async function routeRequest(req: Request, db: Db, url: URL): Promise<Response> {
 
   if (req.method === "GET" && url.pathname === "/log") {
     return handlePull(req, db, url);
+  }
+
+  if (req.method === "POST" && url.pathname === "/erasures") {
+    return handleErase(req, db);
+  }
+
+  if (req.method === "GET" && url.pathname === "/erasures") {
+    return handlePullErasures(req, db, url);
   }
 
   return jsonResponse(404, { error: "not found" });

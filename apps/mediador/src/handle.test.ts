@@ -45,6 +45,42 @@ async function createAdmission(db: Db, token: string): Promise<string> {
   return body.grant;
 }
 
+function erase(db: Db, token: string, opIds: readonly string[]): Promise<Response> {
+  return handle(
+    new Request(`${BASE}/erasures`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ opIds }),
+    }),
+    db,
+  );
+}
+
+/** Pulls the way a replica does: a short page is not the end, only an empty one is. */
+async function drain(
+  db: Db,
+  token: string,
+  path: string,
+): Promise<{ pages: number; marks: number[] }> {
+  const headers = { Authorization: `Bearer ${token}` };
+  const marks: number[] = [];
+  let pages = 0;
+  let since = 0;
+
+  for (;;) {
+    const res = await handle(new Request(`${BASE}${path}?since=${since}`, { headers }), db);
+    const rows = (await res.json()) as { mark: number }[];
+    pages++;
+    const last = rows.at(-1);
+    if (last === undefined) return { pages, marks };
+    for (const row of rows) marks.push(row.mark);
+    // Guards the loop rather than the server: a page that fails to advance
+    // the cursor would otherwise hang the suite instead of failing it.
+    if (last.mark <= since) throw new Error(`a page did not advance past mark ${since}`);
+    since = last.mark;
+  }
+}
+
 describe("handle", () => {
   let db: Db;
 
@@ -215,6 +251,176 @@ describe("handle", () => {
       const pullRes = await handle(new Request(`${BASE}/log?since=0`, { headers }), db);
       const rows = (await pullRes.json()) as { mark: number; payload: string }[];
       expect(rows).toEqual([{ mark: 1, payload: notOperationJson }]);
+    });
+  });
+
+  describe("authorization on /erasures", () => {
+    it("refuses erasure access without a token", async () => {
+      const getRes = await handle(new Request(`${BASE}/erasures?since=0`), db);
+      const postRes = await handle(
+        new Request(`${BASE}/erasures`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ opIds: ["op-1"] }),
+        }),
+        db,
+      );
+
+      expect(getRes.status).toBe(401);
+      expect(postRes.status).toBe(401);
+      expect(db.erasedSince(0, 10)).toEqual([]);
+    });
+
+    it("refuses erasure access with an unknown token", async () => {
+      const headers = { Authorization: "Bearer not-a-registered-token" };
+
+      const getRes = await handle(new Request(`${BASE}/erasures?since=0`, { headers }), db);
+      const postRes = await handle(
+        new Request(`${BASE}/erasures`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...headers },
+          body: JSON.stringify({ opIds: ["op-1"] }),
+        }),
+        db,
+      );
+
+      expect(getRes.status).toBe(401);
+      expect(postRes.status).toBe(401);
+      expect(db.erasedSince(0, 10)).toEqual([]);
+    });
+  });
+
+  describe("POST /erasures and GET /erasures?since= — erasure and its tombstones", () => {
+    it("drops the erased operations and reports how many were tombstoned", async () => {
+      const token = await registerReplica(db, "replica-a");
+      db.append("op-1", "payload-1");
+      db.append("op-2", "payload-2");
+
+      const res = await erase(db, token, ["op-1"]);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ erased: 1 });
+      expect(db.since(0, 10)).toEqual([{ mark: 2, payload: "payload-2" }]);
+    });
+
+    it("reports nothing erased the second time the same ids are sent", async () => {
+      const token = await registerReplica(db, "replica-a");
+      db.append("op-1", "payload-1");
+
+      const first = await erase(db, token, ["op-1"]);
+      const second = await erase(db, token, ["op-1"]);
+
+      expect(await first.json()).toEqual({ erased: 1 });
+      expect(await second.json()).toEqual({ erased: 0 });
+      expect(db.erasedSince(0, 10)).toEqual([{ mark: 1, opId: "op-1" }]);
+    });
+
+    it("does not take an erased operation back on a later publish", async () => {
+      const token = await registerReplica(db, "replica-a");
+      const headers = { Authorization: `Bearer ${token}` };
+      const op = { opId: "op-1", payload: "payload-1" };
+
+      await handle(
+        new Request(`${BASE}/log`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...headers },
+          body: JSON.stringify([op]),
+        }),
+        db,
+      );
+      await erase(db, token, [op.opId]);
+
+      const repush = await handle(
+        new Request(`${BASE}/log`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...headers },
+          body: JSON.stringify([op]),
+        }),
+        db,
+      );
+
+      expect(repush.status).toBe(200);
+      expect(await repush.json()).toEqual({ accepted: 0 });
+      expect(db.since(0, 10)).toEqual([]);
+    });
+
+    it("refuses a body that is not an opIds list", async () => {
+      const token = await registerReplica(db, "replica-a");
+      const headers = { Authorization: `Bearer ${token}` };
+
+      const bodies = ["not json at all", JSON.stringify({}), JSON.stringify({ opIds: [1, 2] })];
+      const statuses = [];
+      for (const body of bodies) {
+        const res = await handle(
+          new Request(`${BASE}/erasures`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...headers },
+            body,
+          }),
+          db,
+        );
+        statuses.push(res.status);
+      }
+
+      expect(statuses).toEqual([400, 400, 400]);
+      expect(db.erasedSince(0, 10)).toEqual([]);
+    });
+
+    it("pages the tombstones and drains them the way the log drains", async () => {
+      // PULL_LIMIT (500) bounds a page, so this is over two full pages.
+      const token = await registerReplica(db, "replica-a");
+      const opIds = Array.from({ length: 1200 }, (_, index) => `op-${index + 1}`);
+      await erase(db, token, opIds);
+
+      const firstPage = await handle(
+        new Request(`${BASE}/erasures?since=0`, { headers: { Authorization: `Bearer ${token}` } }),
+        db,
+      );
+      expect((await firstPage.json()) as readonly unknown[]).toHaveLength(500);
+
+      const { marks, pages } = await drain(db, token, "/erasures");
+
+      expect(marks).toHaveLength(opIds.length);
+      expect(marks.at(-1)).toBe(opIds.length);
+      // Three data pages (500 + 500 + 200) plus the empty page that ends the drain.
+      expect(pages).toBe(4);
+    });
+
+    it("falls back to the first tombstone when since is not a number", async () => {
+      const token = await registerReplica(db, "replica-a");
+      await erase(db, token, ["op-1"]);
+
+      const res = await handle(
+        new Request(`${BASE}/erasures?since=not-a-number`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        db,
+      );
+
+      expect(await res.json()).toEqual([{ mark: 1, opId: "op-1" }]);
+    });
+  });
+
+  describe("GET /log?since= — paging over a log with erased rows", () => {
+    it("drains past a hole in a log longer than one page", async () => {
+      // A hole leaves a page short without it being the last one, and the drain
+      // stops only on an empty page — so a short page must not end it.
+      const token = await registerReplica(db, "replica-a");
+      const total = 1200;
+      for (let index = 1; index <= total; index++) db.append(`op-${index}`, `payload-${index}`);
+
+      const erasedIds = Array.from({ length: 151 }, (_, index) => `op-${index + 300}`);
+      expect(await (await erase(db, token, erasedIds)).json()).toEqual({ erased: 151 });
+
+      const { marks, pages } = await drain(db, token, "/log");
+
+      expect(marks).toHaveLength(total - erasedIds.length);
+      expect(marks.at(0)).toBe(1);
+      expect(marks.at(-1)).toBe(total);
+      expect(marks).toEqual([...new Set(marks)]);
+      expect(marks).not.toContain(300);
+      // 500 + 500 + 49 rows, then the empty page that ends the drain.
+      expect(pages).toBe(4);
     });
   });
 

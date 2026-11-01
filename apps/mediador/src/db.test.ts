@@ -48,6 +48,23 @@ describe("openDb", () => {
       expect(reopened.redeemGrant("grant-hash", Date.now()).ok).toBe(true);
     });
 
+    it("still refuses an erased operation id after a reopen", () => {
+      const dir = mkdtempSync(join(tmpdir(), "oncolight-mediador-"));
+      dirs.push(dir);
+      const dbPath = join(dir, "oncolight.db");
+
+      const first = openDb(dbPath);
+      first.append("op-1", "carga-1");
+      first.append("op-2", "carga-2");
+      first.erase(["op-1"]);
+
+      const reopened = openDb(dbPath);
+
+      expect(reopened.erasedSince(0, 10)).toEqual([{ mark: 1, opId: "op-1" }]);
+      expect(reopened.append("op-1", "carga-1").inserted).toBe(false);
+      expect(reopened.since(0, 10)).toEqual([{ mark: 2, payload: "carga-2" }]);
+    });
+
     it("creates the database file at the given path", () => {
       const dir = mkdtempSync(join(tmpdir(), "oncolight-mediador-"));
       dirs.push(dir);
@@ -126,6 +143,92 @@ describe("openDb", () => {
       db.append("op-1", "payload-1");
 
       expect(db.since(1, 10)).toEqual([]);
+    });
+  });
+
+  describe("erase / erasedSince — administrative erasure", () => {
+    it("removes the erased rows from the log and leaves the rest where they were", () => {
+      const db = openDb(":memory:");
+      db.append("op-1", "payload-1");
+      db.append("op-2", "payload-2");
+      db.append("op-3", "payload-3");
+
+      expect(db.erase(["op-2"])).toEqual({ erased: 1 });
+
+      expect(db.since(0, 10)).toEqual([
+        { mark: 1, payload: "payload-1" },
+        { mark: 3, payload: "payload-3" },
+      ]);
+    });
+
+    it("refuses to take an erased operation id back into the log", () => {
+      const db = openDb(":memory:");
+      db.append("op-1", "payload-1");
+      db.erase(["op-1"]);
+
+      const repush = db.append("op-1", "payload-1");
+
+      expect(repush.inserted).toBe(false);
+      expect(db.since(0, 10)).toEqual([]);
+    });
+
+    it("refuses an erased id whatever payload is sent with it", () => {
+      const db = openDb(":memory:");
+      db.append("op-1", "payload-1");
+      db.erase(["op-1"]);
+
+      expect(db.append("op-1", "a-different-payload").inserted).toBe(false);
+      expect(db.since(0, 10)).toEqual([]);
+    });
+
+    it("records nothing the second time the same ids are erased", () => {
+      const db = openDb(":memory:");
+      db.append("op-1", "payload-1");
+
+      const first = db.erase(["op-1"]);
+      const second = db.erase(["op-1"]);
+
+      expect(first).toEqual({ erased: 1 });
+      expect(second).toEqual({ erased: 0 });
+      expect(db.erasedSince(0, 10)).toEqual([{ mark: 1, opId: "op-1" }]);
+    });
+
+    it("tombstones an id that never reached the log, so a later push of it is refused", () => {
+      const db = openDb(":memory:");
+
+      expect(db.erase(["op-1"])).toEqual({ erased: 1 });
+
+      expect(db.append("op-1", "payload-1").inserted).toBe(false);
+    });
+
+    it("assigns a monotonically increasing mark to each tombstone", () => {
+      const db = openDb(":memory:");
+
+      db.erase(["op-1", "op-2"]);
+      db.erase(["op-3"]);
+
+      expect(db.erasedSince(0, 10)).toEqual([
+        { mark: 1, opId: "op-1" },
+        { mark: 2, opId: "op-2" },
+        { mark: 3, opId: "op-3" },
+      ]);
+    });
+
+    it("returns only the tombstones above the mark, capped at the limit", () => {
+      const db = openDb(":memory:");
+      db.erase(["op-1", "op-2", "op-3", "op-4"]);
+
+      expect(db.erasedSince(1, 2)).toEqual([
+        { mark: 2, opId: "op-2" },
+        { mark: 3, opId: "op-3" },
+      ]);
+    });
+
+    it("returns nothing above the current tombstone mark", () => {
+      const db = openDb(":memory:");
+      db.erase(["op-1"]);
+
+      expect(db.erasedSince(1, 10)).toEqual([]);
     });
   });
 
