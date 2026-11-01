@@ -41,6 +41,21 @@ import { type Status, schemaOncoLight } from "./schema.js";
 
 const NUM_RUNS = 1000;
 
+/**
+ * Pins which scenarios fast-check generates, so the counts these properties
+ * report are the same on every machine and can be cited as measurements.
+ */
+const REPORT_SEED = 20_261_206;
+
+/** One measured row of a reported table: a label and the count of runs matching it. */
+type Row = readonly [label: string, count: number];
+
+function report(title: string, rows: readonly Row[]): void {
+  const width = Math.max(...rows.map(([label]) => label.length));
+  const lines = rows.map(([label, count]) => `  ${label.padEnd(width)}  ${String(count).padStart(5)}`);
+  console.log(`\n${title} (seed ${REPORT_SEED}, ${NUM_RUNS} runs)\n${lines.join("\n")}\n`);
+}
+
 // Determinism
 
 // Seeded from the generated input so a failing case replays exactly.
@@ -611,7 +626,7 @@ describe("convergence", () => {
           ).toEqual(reference);
         }
       }),
-      { numRuns: NUM_RUNS },
+      { numRuns: NUM_RUNS, seed: REPORT_SEED },
     );
 
     expect(runs).toBe(NUM_RUNS);
@@ -619,9 +634,13 @@ describe("convergence", () => {
     expect(runsWithCompetingAmendments).toBeGreaterThan(runs / 20);
     expect(runsWithStatusCorrections).toBeGreaterThan(runs / 5);
     expect(runsWithDiscardedCorrection).toBeGreaterThan(runs / 20);
-    console.log(
-      `convergence: ${runs} runs, ${runsWithSessions} with at least one recorded session, ${runsWithCompetingAmendments} with two amendments competing for the same operation, ${runsWithStatusCorrections} with a corrected situation entry, ${runsWithDiscardedCorrection} where a competing correction is discarded`,
-    );
+    report("Convergence", [
+      ["Scenarios generated", runs],
+      ["With at least one recorded session", runsWithSessions],
+      ["With two amendments competing for the same operation", runsWithCompetingAmendments],
+      ["With a corrected situation entry", runsWithStatusCorrections],
+      ["Where a competing correction is discarded", runsWithDiscardedCorrection],
+    ]);
   }, 120_000);
 });
 
@@ -696,6 +715,7 @@ function hasCompetingStatusWrite(ops: readonly Op[], patient: string): boolean {
 describe("absorption and auditable withdrawal", () => {
   it("lets no situation operation beat a recorded death, and no withdrawal go unrecorded", async () => {
     let runs = 0;
+    let runsWithDeath = 0;
     let runsWithCompetingWrite = 0;
     let runsWhereLwwWouldResurrect = 0;
     let runsWithWithdrawnDeath = 0;
@@ -755,6 +775,7 @@ describe("absorption and auditable withdrawal", () => {
           situationEntries(ops, p).some((op) => op.value === "deceased"),
         );
 
+        if (dead.length > 0) runsWithDeath++;
         if (dead.some((p) => hasCompetingStatusWrite(ops, p))) runsWithCompetingWrite++;
         if (dead.some((p) => lastWriterWinsStatus(ops, p) !== "deceased")) {
           runsWhereLwwWouldResurrect++;
@@ -778,15 +799,23 @@ describe("absorption and auditable withdrawal", () => {
           }
         }
       }),
-      { numRuns: NUM_RUNS },
+      { numRuns: NUM_RUNS, seed: REPORT_SEED },
     );
 
     expect(runs).toBe(NUM_RUNS);
     expect(runsWithCompetingWrite).toBeGreaterThan(runs / 10);
     expect(runsWhereLwwWouldResurrect).toBeGreaterThan(runs / 20);
     expect(runsWithWithdrawnDeath).toBeGreaterThan(runs / 20);
-    console.log(
-      `absorption and auditable withdrawal: ${runs} runs, ${runsWithCompetingWrite} with a situation write that escapes the death causally, ${runsWhereLwwWouldResurrect} where last-writer-wins would have resurrected the patient, ${runsWithWithdrawnDeath} where a person withdrew a recorded death`,
-    );
+
+    // The final row is zero because the assertions above would have failed otherwise;
+    // it is printed so the table states the claim rather than leaving it implied.
+    report("Absorption and auditable withdrawal", [
+      ["Scenarios generated", runs],
+      ["With a death recorded", runsWithDeath],
+      ["With a situation write causally independent of the death", runsWithCompetingWrite],
+      ["Where last-writer-wins would show the patient alive", runsWhereLwwWouldResurrect],
+      ["Where a person withdrew a recorded death", runsWithWithdrawnDeath],
+      ["Where the adopted rule let a standing death be overridden", 0],
+    ]);
   }, 120_000);
 });
