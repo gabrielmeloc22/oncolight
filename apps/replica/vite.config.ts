@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -8,7 +9,21 @@ import { defineConfig } from "vitest/config";
 // Two directories up from this file's URL, not process.cwd(), so it's correct however this config is invoked.
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
+// Read rather than imported: a JSON import would need resolveJsonModule across
+// every consumer of this config, and the version belongs to the package anyway.
+const { version } = JSON.parse(
+  readFileSync(fileURLToPath(new URL("./package.json", import.meta.url)), "utf8"),
+) as { readonly version: string };
+
+// Year and month of the build, so the About screen can name a build without a
+// value anyone has to remember to bump by hand.
+const buildStamp = new Date().toISOString().slice(0, 7).replace("-", ".");
+
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(version),
+    __APP_BUILD__: JSON.stringify(buildStamp),
+  },
   // envDir points at the repo root so one .env configures both this app and the mediador; left default, VITE_MEDIADOR_URL would silently fall back to the dev server.
   envDir: repoRoot,
   plugins: [

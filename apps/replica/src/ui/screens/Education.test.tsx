@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 import { educationTopics } from "../../content/education.js";
@@ -27,20 +27,5 @@ describe("Education", () => {
     for (const topic of withContent) {
       expect(screen.getByRole("link", { name: new RegExp(topic.title, "i") })).toBeDefined();
     }
-  });
-
-  it("marks the one article that has not been reviewed by clinical staff", () => {
-    render(
-      <MemoryRouter>
-        <Education />
-      </MemoryRouter>,
-    );
-
-    const link = screen.getByRole("link", { name: /Mucosite oral/i });
-    expect(within(link).getByText("Conteúdo provisório")).toBeDefined();
-
-    const unreviewed = educationTopics.filter((topic) => topic.unreviewed);
-    expect(unreviewed).toHaveLength(1);
-    expect(screen.getAllByText("Conteúdo provisório")).toHaveLength(unreviewed.length);
   });
 });

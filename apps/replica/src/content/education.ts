@@ -1,10 +1,12 @@
 // Content comes from the nursing team's own document, transcribed unchanged.
 // The four topics that carry no sections are left empty rather than inventing
-// plausible clinical guidance; mucosite-oral keeps `unreviewed: true` until the
-// team confirms the text there is theirs rather than the earlier draft.
+// plausible clinical guidance.
 
 export type EducationSection = {
-  readonly heading: string;
+  /** Absent when the source text carries no sub-heading of its own, which is the
+   * case for a topic written as one continuous passage. The tab strip only
+   * appears for a topic with more than one section, so those always name theirs. */
+  readonly heading?: string;
   readonly paragraphs: readonly string[];
 };
 
@@ -13,8 +15,6 @@ export type EducationTopic = {
   readonly title: string;
   readonly description: string;
   readonly sections: readonly EducationSection[];
-  /** True only for a topic with real, unreviewed content — never true for an empty topic. */
-  readonly unreviewed?: boolean;
 };
 
 export const educationTopics: readonly EducationTopic[] = [
@@ -22,7 +22,6 @@ export const educationTopics: readonly EducationTopic[] = [
     slug: "mucosite-oral",
     title: "Mucosite oral",
     description: "O que é, sinais e sintomas, fisiopatologia e classificação.",
-    unreviewed: true,
     sections: [
       {
         heading: "O que é",
@@ -89,7 +88,6 @@ export const educationTopics: readonly EducationTopic[] = [
     description: "Estratégias não farmacológicas em pediatria.",
     sections: [
       {
-        heading: "Importância das técnicas de distração",
         paragraphs: [
           "Estratégias não farmacológicas, como técnicas de distração (música, vídeos e outros estímulos visuais/auditivos), são eficazes para reduzir dor, ansiedade e medo em pacientes pediátricos durante procedimentos, ao desviar a atenção do estímulo doloroso; além disso, melhoram a colaboração da criança, aumentam a aceitabilidade do procedimento, facilitam a execução pelo profissional e favorecem a continuidade do tratamento, devendo ser adaptadas à faixa etária, preferências e contexto clínico para um cuidado mais humanizado e eficaz.",
         ],
@@ -108,7 +106,6 @@ export const educationTopics: readonly EducationTopic[] = [
     description: "Checklist de segurança e biossegurança.",
     sections: [
       {
-        heading: "Boas práticas na aplicação do laser",
         paragraphs: [
           "A aplicação da fotobiomodulação deve seguir rigorosos critérios de segurança, técnica e biossegurança para garantir eficácia e proteção, incluindo:",
           "o uso obrigatório de óculos de proteção por paciente e profissional;",
@@ -126,7 +123,6 @@ export const educationTopics: readonly EducationTopic[] = [
     description: "Linha do tempo fotográfica por caso.",
     sections: [
       {
-        heading: "Casos clínicos ilustrativos",
         paragraphs: [
           "Esta seção apresenta casos clínicos ilustrativos por meio de fotos da evolução clínica, permitindo visualizar, de forma sequencial, as mudanças na mucosa ao longo do tratamento com fotobiomodulação. As imagens evidenciam a redução da inflamação e a progressão da cicatrização, contribuindo para a compreensão prática da eficácia da terapia na rotina assistencial.",
         ],
