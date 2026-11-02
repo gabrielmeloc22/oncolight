@@ -4,7 +4,10 @@ import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useProjection, useRecord } from "../../engine-context.js";
 import { BackLink } from "../BackLink.js";
-import { PATIENT_FORM_FIELDS as FIELDS } from "../patient-fields.js";
+import {
+  PATIENT_FORM_FIELDS as FIELDS,
+  PATIENT_FORM_SECTIONS as SECTIONS,
+} from "../patient-fields.js";
 
 export function PatientForm() {
   const { id } = useParams();
@@ -45,16 +48,45 @@ export function PatientForm() {
       />
       <h1 className="font-display text-2xl">{id ? "Editar paciente" : "Novo paciente"}</h1>
 
-      {FIELDS.map(({ field, label, type }) => (
-        <label key={field} className="block text-sm text-text-muted">
-          {label}
-          <input
-            type={type ?? "text"}
-            value={values[field] ?? ""}
-            onChange={(e) => setValues((v) => ({ ...v, [field]: e.target.value }))}
-            className="mt-1 h-11 w-full rounded-xl border border-border px-3 text-text"
-          />
-        </label>
+      {SECTIONS.map((section) => (
+        <section key={section} className="space-y-4">
+          <h2 className="border-border-subtle border-b pb-1 font-semibold text-[11px] text-text-faint uppercase tracking-wider">
+            {section}
+          </h2>
+          {FIELDS.filter((f) => f.section === section).map(({ field, label, type, options }) => (
+            <label key={field} className="block text-sm text-text-muted">
+              {label}
+              {options ? (
+                <select
+                  value={values[field] ?? ""}
+                  onChange={(e) => setValues((v) => ({ ...v, [field]: e.target.value }))}
+                  className="mt-1 h-11 w-full rounded-xl border border-border px-3 text-text"
+                >
+                  <option value="">Não informado</option>
+                  {options.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+              ) : type === "textarea" ? (
+                <textarea
+                  value={values[field] ?? ""}
+                  onChange={(e) => setValues((v) => ({ ...v, [field]: e.target.value }))}
+                  rows={3}
+                  className="mt-1 w-full rounded-xl border border-border px-3 py-2 text-text"
+                />
+              ) : (
+                <input
+                  type={type ?? "text"}
+                  value={values[field] ?? ""}
+                  onChange={(e) => setValues((v) => ({ ...v, [field]: e.target.value }))}
+                  className="mt-1 h-11 w-full rounded-xl border border-border px-3 text-text"
+                />
+              )}
+            </label>
+          ))}
+        </section>
       ))}
 
       <button type="submit" className="h-12 w-full rounded-xl bg-brand-500 font-medium text-white">

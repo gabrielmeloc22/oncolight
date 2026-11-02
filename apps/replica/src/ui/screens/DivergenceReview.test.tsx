@@ -246,10 +246,11 @@ describe("DivergenceReview", () => {
     expect(e.record.select(patientProfile("p1")).get()?.diagnosis).toBe("Leucemia mieloide aguda");
   });
 
-  it("falls back to the raw field key when PatientForm has no label for it", async () => {
-    const e = await concurrentPatientWrite("sex", "feminino", "masculino");
+  it("names a field in Portuguese rather than showing its key", async () => {
+    const e = await concurrentPatientWrite("sex", "Feminino", "Masculino");
     mount(e);
-    expect(screen.getByText("sex")).toBeDefined();
+    expect(screen.getByText("Sexo")).toBeDefined();
+    expect(screen.queryByText("sex")).toBeNull();
   });
 
   it("keeps a status divergence off the list entirely — the record already stands", async () => {
