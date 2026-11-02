@@ -8,13 +8,16 @@ import {
   recordErasure,
   retractDeath,
   sessionList,
+  updatePatient,
 } from "@multi-class-crdt/schema-oncolight";
-import { Plus } from "lucide-react";
+import { ChevronDown, History, Plus, Zap } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { useProjection, useRecord } from "../../engine-context.js";
 import { useSyncState } from "../../sync-context.js";
 import { BackLink } from "../BackLink.js";
+import { PatientField } from "../PatientField.js";
+import { PATIENT_FORM_FIELDS, PATIENT_FORM_SECTIONS } from "../patient-fields.js";
 
 /** dd/mm from an ISO date, without dragging a locale into the render. */
 function shortDate(iso: string): string {
@@ -45,14 +48,8 @@ const ABSORBED_NOTICE =
   "O cadastro que você abriu foi unificado com este, porque alguém confirmou que são a mesma " +
   "criança. Nada foi apagado: as sessões continuam no cadastro em que foram registradas.";
 
-const DISPLAYED_FIELDS = [
-  { field: "recordNumber", label: "Prontuário" },
-  { field: "region", label: "Região" },
-  { field: "city", label: "Município" },
-  { field: "treatment", label: "Tratamento" },
-  { field: "companion", label: "Acompanhante" },
-  { field: "contact", label: "Contato" },
-] as const;
+/** Enough to read the recent course of treatment without burying the rest of the record. */
+const SESSIONS_SHOWN = 5;
 
 export function PatientProfile() {
   const { id = "" } = useParams();
@@ -69,6 +66,7 @@ export function PatientProfile() {
   const [erasureReason, setErasureReason] = useState("");
   const [erasureError, setErasureError] = useState<string | null>(null);
   const [erasing, setErasing] = useState(false);
+  const [allSessions, setAllSessions] = useState(false);
   const sync = useSyncState();
   // Read before the erasure, since afterwards there is nothing in this scope to read.
   const scopeOpIds = useProjection(patientScopeOpIds(id));
@@ -106,18 +104,30 @@ export function PatientProfile() {
   // Display ordering, over the session's own clinical date — never merge ordering.
   const sessions = [...recordedSessions].sort((a, b) => b.date.localeCompare(a.date));
   const latest = sessions[0];
+  const shown = allSessions ? sessions : sessions.slice(0, SESSIONS_SHOWN);
 
   return (
     <div>
-      <header className="rounded-b-3xl bg-gradient-to-br from-brand-400 via-brand-500 to-brand-700 p-5 pt-14 text-white">
-        <BackLink to="/patients" label="Voltar para a lista de pacientes" onBrand />
-        <div className="flex items-center gap-3">
-          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/20 font-display text-xl">
+      <header className="rounded-b-[24px] bg-gradient-to-br from-brand-500 to-brand-700 px-5 pt-14 pb-6 text-white">
+        <div className="flex items-center justify-between">
+          <BackLink to="/patients" label="Voltar para a lista de pacientes" onBrand />
+          <p className="text-sm leading-5 opacity-90">Perfil do paciente</p>
+          <Link
+            to={`/patients/${id}/history`}
+            aria-label="Ver histórico de alterações"
+            className="flex h-10 w-10 items-center justify-center rounded-full"
+          >
+            <History className="h-5 w-5" aria-hidden />
+          </Link>
+        </div>
+
+        <div className="flex items-center gap-3 pt-4">
+          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-white/20 font-display text-xl">
             {patient.name.trim().charAt(0).toUpperCase() || "?"}
           </span>
           <div className="min-w-0">
-            <h1 className="truncate font-display text-2xl">{patient.name}</h1>
-            <p className="text-sm opacity-90">
+            <h1 className="truncate font-display font-medium text-2xl leading-9">{patient.name}</h1>
+            <p className="pt-0.5 text-xs leading-4 opacity-90">
               {age !== undefined ? `${age} anos · ` : ""}
               {patient.diagnosis}
             </p>
@@ -125,29 +135,17 @@ export function PatientProfile() {
         </div>
 
         {/* Three chips, each derived from the log, never stored. */}
-        <div className="mt-4 grid grid-cols-3 gap-2">
-          <div className="rounded-card bg-white/15 p-3">
-            <p className="text-xs opacity-90">Sessões</p>
-            <p className="text-xl">{patient.sessions}</p>
-          </div>
-          <div className="rounded-card bg-white/15 p-3">
-            <p className="text-xs opacity-90">Mucosite</p>
-            <p className="text-xl">
-              {latest?.mucositisGrade !== undefined ? `Grau ${latest.mucositisGrade}` : "—"}
-            </p>
-          </div>
-          <div className="rounded-card bg-white/15 p-3">
-            <p className="text-xs opacity-90">Última sessão</p>
-            <p className="text-xl">{latest ? shortDate(latest.date) : "—"}</p>
-          </div>
+        <div className="grid grid-cols-3 gap-2 pt-5">
+          <Chip label="Sessões" value={String(patient.sessions)} />
+          <Chip
+            label="Última mucosite"
+            value={latest?.mucositisGrade !== undefined ? `Grau ${latest.mucositisGrade}` : "—"}
+          />
+          <Chip
+            label="Início"
+            value={patient.treatmentStart ? shortDate(String(patient.treatmentStart)) : "—"}
+          />
         </div>
-        <Link
-          to={`/patients/${id}/sessions/new`}
-          className="mt-3 inline-flex items-center gap-1 rounded-full bg-white/20 px-3 py-1.5 text-xs text-white"
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden />
-          Nova sessão
-        </Link>
       </header>
 
       <section className="space-y-3 p-4">
@@ -157,20 +155,63 @@ export function PatientProfile() {
           </div>
         )}
 
-        <div className="rounded-card border border-border bg-surface p-4">
-          <h2 className="mb-3 text-sm text-text-muted">Identificação</h2>
-          <dl className="space-y-2">
-            {DISPLAYED_FIELDS.map(({ field, label }) => (
-              <div key={field} className="flex justify-between gap-4 text-sm">
-                <dt className="text-text-muted">{label}</dt>
-                <dd className="text-right">{String(patient[field] ?? "-")}</dd>
-              </div>
-            ))}
-          </dl>
-          <Link to={`/patients/${id}/edit`} className="mt-4 block text-sm text-brand-600">
-            Editar dados
-          </Link>
+        <div className="rounded-2xl border border-border-subtle bg-surface p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm text-text">Sessões de laserterapia</h2>
+            <Link
+              to={`/patients/${id}/sessions/new`}
+              className="flex h-8 items-center gap-1 rounded-full bg-brand-500 px-3 font-medium text-white text-xs leading-4"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden />
+              Nova sessão
+            </Link>
+          </div>
+
+          {sessions.length === 0 ? (
+            <p className="pt-3 text-sm text-text-muted">Nenhuma sessão registrada.</p>
+          ) : (
+            <ul className="space-y-2 pt-3">
+              {shown.map((session) => (
+                <li key={session.id}>
+                  <Link
+                    to={`/patients/${id}/sessions/${session.id}`}
+                    className="flex items-center gap-3 rounded-[14px] bg-surface-muted p-3"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-brand-150">
+                      <Zap className="h-4 w-4 text-brand-700" aria-hidden />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block font-medium text-sm text-text leading-5">
+                        {session.date || "Sem data"}
+                      </span>
+                      <span className="block truncate font-medium text-[11px] text-text-muted leading-[16.5px]">
+                        {session.mucositisGrade !== undefined
+                          ? `Mucosite grau ${session.mucositisGrade}`
+                          : "Grau não registrado"}
+                        {" · "}
+                        {session.applicationCount === 1
+                          ? "1 sítio"
+                          : `${session.applicationCount} sítios`}
+                      </span>
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {sessions.length > shown.length && (
+            <button
+              type="button"
+              onClick={() => setAllSessions(true)}
+              className="pt-3 font-medium text-brand-600 text-sm"
+            >
+              Ver todas as {sessions.length} sessões
+            </button>
+          )}
         </div>
+
+        <PatientFields patientId={id} patient={patient} />
 
         <div className="rounded-card border border-border bg-surface p-4">
           <h2 className="mb-3 text-sm text-text-muted">Situação</h2>
@@ -274,40 +315,6 @@ export function PatientProfile() {
         </div>
 
         <div className="rounded-card border border-border bg-surface p-4">
-          <h2 className="mb-3 text-sm text-text-muted">Sessões registradas</h2>
-          {sessions.length === 0 ? (
-            <p className="text-sm text-text-muted">Nenhuma sessão registrada.</p>
-          ) : (
-            <ul className="space-y-2">
-              {sessions.map((session) => (
-                <li key={session.id}>
-                  {/* The only way into the correction screen — everything on this row is derived, nothing stored. */}
-                  <Link
-                    to={`/patients/${id}/sessions/${session.id}`}
-                    className="flex justify-between gap-4 text-sm text-text"
-                  >
-                    <span>{session.date || "Sem data"}</span>
-                    <span className="text-right text-text-muted">
-                      {session.mucositisGrade !== undefined
-                        ? `Grau ${session.mucositisGrade}`
-                        : "Grau não registrado"}
-                      {" - "}
-                      {session.applicationCount === 1
-                        ? "1 sítio"
-                        : `${session.applicationCount} sítios`}
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-
-        <Link to={`/patients/${id}/history`} className="block text-center text-sm text-brand-600">
-          Ver histórico de alterações
-        </Link>
-
-        <div className="rounded-card border border-border bg-surface p-4">
           <h2 className="mb-3 text-sm text-text-muted">Apagar o cadastro</h2>
           {confirmingErasure ? (
             <div className="rounded-xl border border-danger-border bg-danger-soft p-3">
@@ -364,5 +371,78 @@ function Action({
     >
       {label}
     </button>
+  );
+}
+
+function Chip({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-[14px] bg-white/15 p-2.5 text-center">
+      <p className="text-[10px] leading-[15px] opacity-80">{label}</p>
+      <p className="pt-0.5 text-sm leading-5">{value}</p>
+    </div>
+  );
+}
+
+/**
+ * The record's own fields, grouped the way the form groups them. Editing commits
+ * on Salvar and nowhere else: a clinical record should never gain an operation
+ * per keystroke.
+ */
+function PatientFields({
+  patientId,
+  patient,
+}: {
+  patientId: string;
+  patient: Record<string, unknown>;
+}) {
+  const record = useRecord();
+  const [edits, setEdits] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+
+  const current = (field: string) => edits[field] ?? String(patient[field] ?? "");
+  const changed = Object.entries(edits).filter(
+    ([field, value]) => value.trim() !== String(patient[field] ?? ""),
+  );
+
+  async function save() {
+    setSaving(true);
+    await record.commit(updatePatient(patientId, Object.fromEntries(changed)));
+    setEdits({});
+    setSaving(false);
+  }
+
+  return (
+    <div className="rounded-2xl border border-border-subtle bg-surface px-4">
+      {PATIENT_FORM_SECTIONS.map((section) => (
+        <details key={section} className="border-border-subtle border-b last:border-b-0">
+          <summary className="flex cursor-pointer items-center justify-between py-4 font-display font-medium text-sm text-text leading-5">
+            {section}
+            <ChevronDown className="h-4 w-4 shrink-0 text-text-muted" aria-hidden />
+          </summary>
+
+          <div className="space-y-4 pb-4">
+            {PATIENT_FORM_FIELDS.filter((f) => f.section === section).map((def) => (
+              <PatientField
+                key={def.field}
+                def={def}
+                value={current(def.field)}
+                onChange={(value) => setEdits((v) => ({ ...v, [def.field]: value }))}
+              />
+            ))}
+          </div>
+        </details>
+      ))}
+
+      {changed.length > 0 && (
+        <button
+          type="button"
+          onClick={() => void save()}
+          disabled={saving}
+          className="my-4 h-11 w-full rounded-xl bg-brand-500 font-medium text-sm text-white disabled:opacity-60"
+        >
+          {saving ? "Salvando..." : "Salvar alterações"}
+        </button>
+      )}
+    </div>
   );
 }

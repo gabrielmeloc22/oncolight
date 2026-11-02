@@ -274,10 +274,13 @@ describe("PatientProfile copy", () => {
   it("spells the section headings with their accents", async () => {
     await mount("in_treatment");
     expect(screen.getByText("Identificação")).toBeDefined();
+    expect(screen.getByText("Dados socioeconômicos")).toBeDefined();
+    expect(screen.getByText("Índice CPOD / ceo-d")).toBeDefined();
+    expect(screen.getByText("Observações importantes")).toBeDefined();
     expect(screen.getByText("Situação")).toBeDefined();
-    expect(screen.getByText("Sessões registradas")).toBeDefined();
+    expect(screen.getByText("Sessões de laserterapia")).toBeDefined();
     expect(screen.getByText("Sessões")).toBeDefined();
-    expect(screen.getByText("Última sessão")).toBeDefined();
+    expect(screen.getByText("Última mucosite")).toBeDefined();
   });
 
   it("spells the irreversibility warning with its accents", async () => {
@@ -406,5 +409,69 @@ describe("PatientProfile erasure", () => {
 
     expect(screen.getByRole("alert").textContent).toBe("O mediador respondeu com erro.");
     expect(screen.getByRole("heading", { name: "Ana Beatriz" })).toBeDefined();
+  });
+});
+
+describe("PatientProfile, a long course of treatment", () => {
+  async function mountWithSessions(count: number) {
+    return mount("in_treatment", async (e) => {
+      for (let i = 1; i <= count; i++) {
+        await recordSessionOn(e, `2026-09-${String(i).padStart(2, "0")}`);
+      }
+    });
+  }
+
+  it("shows the most recent sessions and keeps the rest one tap away", async () => {
+    await mountWithSessions(8);
+
+    // Newest first, so the five shown are the five latest dates.
+    expect(screen.getByText("2026-09-08")).toBeDefined();
+    expect(screen.getByText("2026-09-04")).toBeDefined();
+    expect(screen.queryByText("2026-09-03")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Ver todas as 8 sessões" }));
+
+    expect(screen.getByText("2026-09-01")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /Ver todas/ })).toBeNull();
+  });
+
+  it("offers nothing to expand when every session already fits", async () => {
+    await mountWithSessions(3);
+
+    expect(screen.getByText("2026-09-01")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /Ver todas/ })).toBeNull();
+  });
+});
+
+describe("PatientProfile, editing the record in place", () => {
+  it("commits one change per edited field, and only on Salvar", async () => {
+    const e = await mount("in_treatment");
+
+    await userEvent.click(screen.getByText("Identificação"));
+    await userEvent.type(screen.getByLabelText("Município de residência"), "Olinda");
+
+    expect(e.record.select(patientProfile("p1")).get()?.city).toBeUndefined();
+
+    await userEvent.click(screen.getByRole("button", { name: "Salvar alterações" }));
+
+    expect(e.record.select(patientProfile("p1")).get()?.city).toBe("Olinda");
+    expect(screen.queryByRole("button", { name: "Salvar alterações" })).toBeNull();
+  });
+
+  it("offers the IBGE options for a closed field rather than free text", async () => {
+    await mount("in_treatment");
+
+    await userEvent.click(screen.getByText("Dados socioeconômicos"));
+    const race = screen.getByLabelText("Cor ou raça");
+
+    expect(race.tagName).toBe("SELECT");
+    expect([...(race as HTMLSelectElement).options].map((o) => o.value)).toEqual([
+      "",
+      "Branca",
+      "Preta",
+      "Parda",
+      "Amarela",
+      "Indígena",
+    ]);
   });
 });
