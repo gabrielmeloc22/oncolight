@@ -1,14 +1,13 @@
+import { Info } from "lucide-react";
 import { Link } from "react-router";
 import { isActionableDivergence, type SyncState, useSyncState } from "../../sync-context.js";
+import { ScreenHeader } from "../ScreenHeader.js";
 
 // pt-BR text below is diacritic-sensitive; tests pin it verbatim.
 
-// Local records are stranded permanently until an infra operator reopens signup on the mediador.
 const NOT_REGISTERED =
-  "Este aparelho ainda não está registrado no mediador. Os registros feitos aqui continuam " +
-  "guardados neste aparelho e não são enviados a nenhum outro lugar até que o registro seja " +
-  "concluído. Se este era o único aparelho registrado, peça a quem administra a infraestrutura " +
-  "do OncoLight para reabrir o cadastro no mediador, e registre este aparelho novamente.";
+  "Este aparelho ainda não envia registros. O que você anotar fica guardado aqui até o acesso " +
+  "ser liberado.";
 
 /** `gaps` is `null` until a pull has ever completed, kept distinct from `{}` (checked, nothing missing). */
 const GAPS_UNKNOWN = "Não foi possível verificar o que falta receber nesta tentativa.";
@@ -46,24 +45,33 @@ export function SyncStatus() {
   const state = useSyncState();
 
   return (
-    <div className="p-4">
-      <header className="mb-4">
-        <h1 className="font-display text-2xl">Sincronização</h1>
-      </header>
+    <div>
+      <ScreenHeader title="Sincronização" />
 
-      {state.status === "not-registered" ? (
-        <>
-          <div className="mb-4 rounded-card border border-dashed border-border bg-surface p-4">
-            <p className="text-sm text-text-muted">{NOT_REGISTERED}</p>
+      <div className="p-4">
+        {state.status === "not-registered" ? (
+          <div className="space-y-3">
+            <div className="flex gap-3 rounded-2xl border border-border-subtle bg-brand-50 p-4">
+              <Info className="h-5 w-5 shrink-0 text-brand-700" aria-hidden />
+              <p className="min-w-0 text-sm text-text-body leading-6">{NOT_REGISTERED}</p>
+            </div>
+
+            <Link
+              to="/recuperar"
+              className="flex h-12 items-center justify-center rounded-[14px] bg-brand-500 font-medium text-sm text-white leading-5"
+            >
+              Registrar este aparelho
+            </Link>
+
+            <section className="rounded-2xl border border-border-subtle bg-surface p-4">
+              <h2 className="mb-1 text-sm text-text-muted">Aguardando envio</h2>
+              <p className="text-sm text-text">{pendingLabel(state.pendingToPublish)}</p>
+            </section>
           </div>
-          <section className="rounded-card border border-border bg-surface p-4">
-            <h2 className="mb-1 text-sm text-text-muted">Aguardando envio</h2>
-            <p className="text-sm text-text">{pendingLabel(state.pendingToPublish)}</p>
-          </section>
-        </>
-      ) : (
-        <Ready state={state} />
-      )}
+        ) : (
+          <Ready state={state} />
+        )}
+      </div>
     </div>
   );
 }
@@ -86,7 +94,7 @@ function Ready({ state }: { readonly state: Extract<SyncState, { status: "ready"
 
       {/* Already a complete pt-BR sentence — renders on its own, no extra framing. */}
       {lastError && (
-        <p role="alert" className="mb-4 text-sm text-status-deceased">
+        <p role="alert" className="mb-4 text-sm text-danger">
           {lastError}
         </p>
       )}

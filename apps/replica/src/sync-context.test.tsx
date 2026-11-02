@@ -272,7 +272,7 @@ describe("sync-context", () => {
 
     expect(result.current.unreadable).toBe(2);
     expect(result.current.lastError).toBe(
-      "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.",
+      "Sem conexão agora. O que você registrou está guardado aqui e vai na próxima tentativa.",
     );
   });
 
@@ -291,7 +291,7 @@ describe("sync-context", () => {
 
     expect(result.current.pendingToPublish).toBe(2);
     expect(result.current.lastError).toBe(
-      "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.",
+      "Sem conexão agora. O que você registrou está guardado aqui e vai na próxima tentativa.",
     );
     expect(result.current.gaps).toBeNull();
   });
@@ -319,7 +319,7 @@ describe("sync-context", () => {
     if (result.current.status !== "ready") throw new Error("unreachable");
     expect(result.current.syncing).toBe(false);
     expect(result.current.lastError).toBe(
-      "A sincronização não foi concluída. O registro continua guardado neste aparelho.",
+      "A sincronização não terminou desta vez. O que você registrou continua guardado aqui.",
     );
 
     const { syncNow } = result.current;
@@ -358,7 +358,7 @@ describe("sync-context", () => {
       await settle(result);
       if (result.current.status !== "ready") throw new Error("unreachable");
       expect(result.current.lastError).toBe(
-        "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.",
+        "Sem conexão agora. O que você registrou está guardado aqui e vai na próxima tentativa.",
       );
     });
 
@@ -372,7 +372,7 @@ describe("sync-context", () => {
       await settle(result);
       if (result.current.status !== "ready") throw new Error("unreachable");
       expect(result.current.lastError).toBe(
-        "Este aparelho não está mais autorizado a sincronizar. Fale com quem administra o OncoLight.",
+        "Este aparelho não está mais liberado para sincronizar. Fale com quem cuida do OncoLight na equipe.",
       );
     });
 
@@ -386,7 +386,7 @@ describe("sync-context", () => {
       await settle(result);
       if (result.current.status !== "ready") throw new Error("unreachable");
       expect(result.current.lastError).toBe(
-        "O mediador respondeu com erro. Nada foi perdido; a próxima tentativa envia de novo.",
+        "Algo deu errado no envio. Nada se perdeu, e a próxima tentativa envia tudo de novo.",
       );
     });
 
@@ -400,7 +400,7 @@ describe("sync-context", () => {
       await settle(result);
       if (result.current.status !== "ready") throw new Error("unreachable");
       expect(result.current.lastError).toBe(
-        "A sincronização não foi concluída. O registro continua guardado neste aparelho.",
+        "A sincronização não terminou desta vez. O que você registrou continua guardado aqui.",
       );
     });
   });
@@ -589,7 +589,7 @@ describe("sync-context", () => {
     await settle(result);
     if (result.current.status !== "ready") throw new Error("unreachable");
     expect(result.current.lastError).toBe(
-      "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.",
+      "Sem conexão agora. O que você registrou está guardado aqui e vai na próxima tentativa.",
     );
 
     currentVault = { ...VAULT, mediadorToken: "tok-456" };
@@ -826,7 +826,7 @@ describe("sync-context erasure", () => {
 
     expect(outcome).toEqual({
       ok: false,
-      error: "O mediador respondeu com erro. Nada foi perdido; a próxima tentativa envia de novo.",
+      error: "Algo deu errado no envio. Nada se perdeu, e a próxima tentativa envia tudo de novo.",
     });
     // Nothing dropped here: the mediador would still be serving them.
     expect(e.replication.export({}).filter((op) => op.scope === "p1")).toHaveLength(

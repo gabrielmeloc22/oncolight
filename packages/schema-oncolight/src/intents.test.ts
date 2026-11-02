@@ -11,8 +11,10 @@ import {
 } from "@multi-class-crdt/engine";
 import { describe, expect, it } from "vitest";
 import { type GeneralSignsPayload, UNANSWERED } from "./entities.js";
+import { LASER_SITES } from "./instruments.js";
 import {
   amendSession,
+  blankApplication,
   blankSessionDraft,
   createPatient,
   distributeKey,
@@ -33,6 +35,16 @@ import {
   sessionList,
 } from "./projections.js";
 import { schemaOncoLight } from "./schema.js";
+
+/**
+ * The sites a session opens with in these tests. The form now adds sites on
+ * demand, so a draft starts empty; these cases still need several sites with
+ * only some of them filled, which is what a person produces by adding a site
+ * and then leaving it blank.
+ */
+function seededApplications() {
+  return LASER_SITES.map(blankApplication);
+}
 
 function eventsOfKind(ops: readonly OpDraft[], kind: string): EventDraft[] {
   return ops.filter((o): o is EventDraft => o.type === "event" && o.entity.kind === kind);
@@ -66,7 +78,7 @@ describe("recordSession", () => {
     const draft: SessionDraft = {
       ...base,
       oag: { ...base.oag, scores: { ...base.oag.scores, fala: 1 } },
-      applications: base.applications.map((a, i) =>
+      applications: seededApplications().map((a, i) =>
         i === 0 || i === 3
           ? {
               ...a,
@@ -109,7 +121,7 @@ describe("recordSession", () => {
     const base = blankSessionDraft();
     const draft: SessionDraft = {
       ...base,
-      applications: base.applications.map((a, i) =>
+      applications: seededApplications().map((a, i) =>
         i === 0
           ? {
               ...a,
@@ -153,7 +165,7 @@ describe("recordSession", () => {
     const base = blankSessionDraft();
     const draft: SessionDraft = {
       ...base,
-      applications: base.applications.map((a, i) =>
+      applications: seededApplications().map((a, i) =>
         i === 0 || i === 5
           ? {
               ...a,
@@ -336,7 +348,7 @@ describe("retractSession", () => {
       ...base,
       header: { ...base.header, date: "2026-09-01", practitioner: "Marina" },
       lesions: { ...base.lesions, mucositisGrade: 2 as const, description: "Úlcera em palato" },
-      applications: base.applications.map((a, i) =>
+      applications: seededApplications().map((a, i) =>
         i === 0
           ? {
               ...a,

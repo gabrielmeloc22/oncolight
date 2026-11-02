@@ -34,8 +34,7 @@ export function Photos({
   return (
     <div className="space-y-4">
       <p className="text-xs text-text-muted">
-        As fotos ficam somente neste aparelho — a sincronização leva apenas o hash de conteúdo,
-        nunca os bytes.
+        As fotos ficam só neste aparelho. Elas não são enviadas para os outros.
       </p>
 
       <div className="grid grid-cols-2 gap-2">

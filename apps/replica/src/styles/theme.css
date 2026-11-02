@@ -3,6 +3,7 @@
 @theme {
   --color-brand-50: #f5f1fc;
   --color-brand-100: #ebe3f9;
+  --color-brand-150: #ede6fa;
   --color-brand-200: #e4dbf7;
   --color-brand-400: #9d84d6;
   --color-brand-500: #7c5cc4;
@@ -13,8 +14,10 @@
      these must not get swept up by a global recolor.
      Treatment green: darkened from the original #0f9d58, which read at
      3.51:1 on white — below WCAG AA's 4.5:1 for the 12px status pill this
-     renders as. #047857 (emerald-700) holds the same hue at 5.48:1. */
-  --color-status-treatment: #047857;
+     renders as. The design's #007a55 holds the same hue and clears AA both on
+     white and on the soft tint below, which is where the pill actually sits. */
+  --color-status-treatment: #007a55;
+  --color-status-treatment-soft: #d0fae5;
   /* Coincidence: same value as --color-text-muted. Do not unify, the
      two tokens must stay independent. */
   --color-status-completed: #64748b;
@@ -28,8 +31,32 @@
   --color-surface: #ffffff;
   --color-surface-muted: #f8fafc;
   --color-border: #e2e8f0;
+  /* The hairline the design uses between a header and the content under it,
+     one step lighter than --color-border, which stays for card outlines. */
+  --color-border-subtle: #f1f5f9;
   --color-text: #0f172a;
+  /* Running prose and header icon strokes: a step lighter than a heading, so a
+     long passage does not read as hard as a title. */
+  --color-text-body: #314158;
+  /* Labels on controls that are available but not the current choice. */
+  --color-text-soft: #45556c;
   --color-text-muted: #64748b;
+  /* A control that is present but cannot be used from here. */
+  --color-text-disabled: #cad5e2;
+  /* Destructive actions and error text. Kept apart from --color-status-deceased,
+     which states a clinical fact about a patient and must not double as a
+     warning colour. #dc2626 clears WCAG AA on white and under white text. */
+  --color-danger: #dc2626;
+  --color-danger-soft: #fef2f2;
+  --color-danger-border: #fecaca;
+
+  /* Footnotes and legal lines, quieter than muted text. */
+  --color-text-faint: #90a1b9;
+  /* Placeholder text inside an empty field. */
+  --color-text-placeholder: #717182;
+  /* Filled field background on the sign-in screen, which sits on a tint rather
+     than on white and so needs its own surface. */
+  --color-field: #f3f3f5;
 
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;

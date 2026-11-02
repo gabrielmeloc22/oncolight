@@ -1,7 +1,10 @@
 import { amend, createEngine, event, memoryStore } from "@multi-class-crdt/engine";
 import {
+  blankSessionDraft,
   createPatient,
+  recordSession,
   registerActor,
+  registerDevice,
   schemaOncoLight,
   updatePatient,
 } from "@multi-class-crdt/schema-oncolight";
@@ -47,9 +50,22 @@ describe("PatientAudit", () => {
     mount(e);
 
     expect(screen.getByText("Ana Beatriz")).toBeDefined();
-    expect(screen.getByText("Registro de sessão incluído")).toBeDefined();
+    expect(screen.getByText("Sessão registrada")).toBeDefined();
     expect(screen.getByText("Cadastro atualizado: Nome do paciente")).toBeDefined();
-    expect(screen.getAllByText(/ana · Aparelho aparelho-1/).length).toBe(2);
+    // A device the log never named shows as unnamed, never as its raw id.
+    expect(screen.getAllByText(/ana · Aparelho sem nome/).length).toBe(2);
+    expect(screen.queryByText(/aparelho-1/)).toBeNull();
+  });
+
+  it("names the device when the log carries a name for it, and links to the change", async () => {
+    const e = await engine();
+    await e.record.commit(registerDevice("aparelho-1", "iPhone da Marina"));
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    mount(e);
+
+    expect(screen.getAllByText(/ana · iPhone da Marina/).length).toBeGreaterThan(0);
+    const row = screen.getByRole("link", { name: /Cadastro atualizado/ });
+    expect(row.getAttribute("href")).toMatch(/^\/patients\/p1\/history\/.+/);
   });
 
   it("reads one filled-in form as one line, naming the fields in Portuguese", async () => {
@@ -133,7 +149,7 @@ describe("PatientAudit", () => {
     ]);
     mount(e);
 
-    const original = screen.getByText("Registro de sessão incluído");
+    const original = screen.getByText("Sessão registrada");
     expect(original.className).toMatch(/line-through/);
     expect(screen.getByText("Retratado")).toBeDefined();
     expect(
@@ -154,8 +170,49 @@ describe("PatientAudit", () => {
     ]);
     mount(e);
 
-    const original = screen.getByText("Registro de sessão incluído");
+    const original = screen.getByText("Sessão registrada");
     const correction = screen.getByText("Correção do registro de sessão");
     expect(original.closest("li")?.contains(correction)).toBe(true);
+  });
+});
+
+describe("PatientAudit, a whole session", () => {
+  it("reads a recorded session as one line, not one line per instrument", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    const base = blankSessionDraft();
+    await e.record.commit(
+      recordSession("p1", {
+        ...base,
+        header: { ...base.header, date: "2026-09-01", practitioner: "Marina" },
+        lesions: { ...base.lesions, mucositisGrade: 2 as const },
+        oag: { ...base.oag, scores: { ...base.oag.scores, fala: 1 } },
+      }),
+    );
+    mount(e);
+
+    const row = screen.getByText(/^Sessão registrada · \d+ registros$/);
+    expect(row).toBeDefined();
+    // The instruments are inside that one entry, not lines of their own.
+    expect(screen.queryByText("Registro de avaliação incluído")).toBeNull();
+  });
+
+  it("points the grouped line at the session's own entry", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    const base = blankSessionDraft();
+    await e.record.commit(
+      recordSession("p1", {
+        ...base,
+        header: { ...base.header, date: "2026-09-01" },
+        lesions: { ...base.lesions, mucositisGrade: 2 as const },
+      }),
+    );
+    mount(e);
+
+    const sessionOp = e.replication.export({}).find((op) => op.entity.kind === "session");
+    if (!sessionOp) throw new Error("expected a session operation");
+    const link = screen.getByRole("link", { name: /Sessão registrada/ });
+    expect(link.getAttribute("href")).toBe(`/patients/p1/history/${sessionOp.id}`);
   });
 });

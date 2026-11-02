@@ -8,7 +8,7 @@ import { BackLink } from "../BackLink.js";
 // pt-BR text below is diacritic-sensitive; tests pin it verbatim.
 
 const GRANT_FAILED =
-  "Não foi possível obter um código de admissão do mediador. Verifique a conexão e tente de novo.";
+  "Não foi possível gerar um código de acesso. Verifique a conexão e tente de novo.";
 
 const VOICE_INSTRUCTION =
   "Mostre este código para a câmera do outro aparelho e diga esta frase em voz alta para quem " +
@@ -88,7 +88,7 @@ export function AddDevice({ vault }: { readonly vault: Vault }) {
         )}
 
         {state.status === "error" && (
-          <p role="alert" className="text-sm text-status-deceased">
+          <p role="alert" className="text-sm text-danger">
             {GRANT_FAILED}
           </p>
         )}

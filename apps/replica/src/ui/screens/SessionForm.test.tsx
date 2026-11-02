@@ -7,8 +7,10 @@ import {
   type Op,
 } from "@multi-class-crdt/engine";
 import {
+  blankApplication,
   blankSessionDraft,
   createPatient,
+  LASER_SITES,
   patientAudit,
   recordSession,
   type SessionDraft,
@@ -562,17 +564,16 @@ describe("SessionForm, retracting a recorded session", () => {
       ...base,
       header: { ...base.header, date: "2026-09-01", practitioner: "Marina" },
       lesions: { ...base.lesions, mucositisGrade: 2, description: "Úlcera em palato" },
-      applications: base.applications.map((a, i) =>
-        i === 0
-          ? {
-              ...a,
-              points: 4,
-              doseJoules: 2,
-              technique: "continuo" as const,
-              laser: "vermelho_660" as const,
-            }
-          : a,
-      ),
+      // A draft now starts with no sites; this session adds one and fills it.
+      applications: [
+        {
+          ...blankApplication(LASER_SITES[0] ?? "Lábios (vermelhão)"),
+          points: 4,
+          doseJoules: 2,
+          technique: "continuo" as const,
+          laser: "vermelho_660" as const,
+        },
+      ],
       hematology: {
         ...base.hematology,
         values: { ...base.hematology.values, hemoglobina: { baseline: "11.5", postChemo: "" } },
@@ -612,16 +613,16 @@ describe("SessionForm, retracting a recorded session", () => {
     const { e, sessionId } = await recordedSession();
 
     renderEditSession(e, sessionId);
-    await userEvent.click(screen.getByRole("button", { name: "Retratar a sessão inteira" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remover esta sessão" }));
     const confirm = screen.getByRole("button", {
-      name: "Confirmar retratação",
+      name: "Confirmar remoção",
     }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
 
     await userEvent.click(confirm);
     expect(e.record.select(sessionDetail(sessionId)).get()).toBeDefined();
 
-    await userEvent.type(screen.getByLabelText("Motivo da retratação"), WRONG_PATIENT);
+    await userEvent.type(screen.getByLabelText("Motivo da remoção"), WRONG_PATIENT);
     expect(confirm.disabled).toBe(false);
 
     await userEvent.click(confirm);
@@ -635,9 +636,9 @@ describe("SessionForm, retracting a recorded session", () => {
     );
 
     renderEditSession(e, sessionId);
-    await userEvent.click(screen.getByRole("button", { name: "Retratar a sessão inteira" }));
-    await userEvent.type(screen.getByLabelText("Motivo da retratação"), WRONG_PATIENT);
-    await userEvent.click(screen.getByRole("button", { name: "Confirmar retratação" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remover esta sessão" }));
+    await userEvent.type(screen.getByLabelText("Motivo da remoção"), WRONG_PATIENT);
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar remoção" }));
 
     expect(e.record.select(sessionList("p1")).get()).toEqual([]);
     // Read through the audit, the one projection that keeps a retracted operation
@@ -656,23 +657,22 @@ describe("SessionForm, retracting a recorded session", () => {
     const { e, sessionId } = await recordedSession();
 
     renderEditSession(e, sessionId);
-    await userEvent.click(screen.getByRole("button", { name: "Retratar a sessão inteira" }));
-    await userEvent.type(screen.getByLabelText("Motivo da retratação"), WRONG_PATIENT);
-    await userEvent.click(screen.getByRole("button", { name: "Confirmar retratação" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remover esta sessão" }));
+    await userEvent.type(screen.getByLabelText("Motivo da remoção"), WRONG_PATIENT);
+    await userEvent.click(screen.getByRole("button", { name: "Confirmar remoção" }));
 
     expect(await screen.findByText("profile")).toBeDefined();
   });
 
-  it("spells the retraction notice with its accents", async () => {
+  it("spells the removal notice with its accents", async () => {
     const { e, sessionId } = await recordedSession();
 
     renderEditSession(e, sessionId);
-    await userEvent.click(screen.getByRole("button", { name: "Retratar a sessão inteira" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remover esta sessão" }));
 
-    expect(screen.getByText(/A retratação retira/).textContent).toBe(
-      "A retratação retira a sessão inteira, com as avaliações, aplicações, exames e fotos " +
-        "registrados nela. Nada é apagado: cada registro continua no histórico do paciente, com o " +
-        "motivo ao lado.",
+    expect(screen.getByText(/A sessão inteira sai/).textContent).toBe(
+      "A sessão inteira sai da lista do paciente, com as avaliações, aplicações, exames e fotos " +
+        "registrados nela. Ela continua no histórico, marcada como removida e com o motivo.",
     );
   });
 
@@ -682,8 +682,8 @@ describe("SessionForm, retracting a recorded session", () => {
 
     renderNewSession(e);
 
-    expect(screen.queryByRole("button", { name: "Retratar a sessão inteira" })).toBeNull();
-    expect(screen.queryByLabelText("Motivo da retratação")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remover esta sessão" })).toBeNull();
+    expect(screen.queryByLabelText("Motivo da remoção")).toBeNull();
     expect(screen.getByRole("button", { name: "Salvar" })).toBeDefined();
   });
 });

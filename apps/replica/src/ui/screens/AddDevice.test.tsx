@@ -109,7 +109,7 @@ describe("AddDevice", () => {
     mount(testVault());
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/não foi possível obter um código de admissão/i);
+    expect(alert.textContent).toMatch(/não foi possível gerar um código de acesso/i);
   });
 
   it("refuses to even try without this device's own mediador token", async () => {

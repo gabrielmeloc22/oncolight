@@ -1011,14 +1011,15 @@ describe("recentSessions", () => {
     ).toEqual(["s2", "s3", "s1"]);
   });
 
-  it("carries the patient each session belongs to", async () => {
+  it("carries the patient each session belongs to, named and diagnosed", async () => {
     const e = await engine();
-    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(createPatient("p1", { name: "Ana", diagnosis: "Linfoma de Hodgkin" }));
     await e.record.commit([event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" })]);
     expect(e.record.select(recentSessions).get()[0]).toEqual({
       id: "s1",
       patientId: "p1",
       patientName: "Ana",
+      diagnosis: "Linfoma de Hodgkin",
       date: "2026-09-01",
     });
   });

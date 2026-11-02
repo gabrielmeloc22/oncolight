@@ -24,7 +24,7 @@ export function PasswordField({
       <label htmlFor={id} className="text-sm">
         {label}
       </label>
-      <div className="relative mt-1">
+      <div className="relative mt-1.5">
         <input
           id={id}
           type={visible ? "text" : "password"}
@@ -32,7 +32,7 @@ export function PasswordField({
           onChange={(e) => onChange(e.target.value)}
           required
           minLength={12}
-          className="h-11 w-full rounded-xl border border-border px-3 pr-12"
+          className="h-12 w-full rounded-[14px] bg-field px-3 pr-12"
         />
         <button
           type="button"

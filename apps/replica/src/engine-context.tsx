@@ -1,6 +1,12 @@
 import type { Engine, Projection } from "@multi-class-crdt/engine";
 import { createEngine } from "@multi-class-crdt/engine";
-import { actorNames, registerActor, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
+import {
+  actorNames,
+  deviceNames,
+  registerActor,
+  registerDevice,
+  schemaOncoLight,
+} from "@multi-class-crdt/schema-oncolight";
 import {
   createContext,
   type ReactNode,
@@ -13,6 +19,7 @@ import type { Vault } from "./auth/vault.js";
 import { thisReplicaId } from "./identity.js";
 import { commitWithKeys } from "./keys/workspace-keys.js";
 import { dexieStore } from "./storage/dexie.js";
+import { guessDeviceName } from "./ui/device-name.js";
 
 const Ctx = createContext<Engine | undefined>(undefined);
 
@@ -35,6 +42,11 @@ export function EngineProvider({ vault, children }: { vault: Vault; children: Re
       // First access for this actor id: the vault knows the name, the log doesn't yet.
       if (!wrapped.record.select(actorNames()).get().has(vault.actorId)) {
         await wrapped.record.commit(registerActor(vault.actorId, vault.actorName));
+      }
+      // Same for the device, so the audit trail can name it instead of showing an id.
+      const replica = thisReplicaId();
+      if (!wrapped.record.select(deviceNames()).get().has(replica)) {
+        await wrapped.record.commit(registerDevice(replica, guessDeviceName()));
       }
       if (alive) setEngine(wrapped);
     });

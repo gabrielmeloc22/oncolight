@@ -63,16 +63,16 @@ export function isActionableDivergence(d: Divergence): boolean {
 const Ctx = createContext<SyncState | undefined>(undefined);
 
 const NETWORK_FAILURE_COPY =
-  "Não foi possível falar com o mediador. O registro continua guardado neste aparelho.";
+  "Sem conexão agora. O que você registrou está guardado aqui e vai na próxima tentativa.";
 const UNAUTHORIZED_COPY =
-  "Este aparelho não está mais autorizado a sincronizar. Fale com quem administra o OncoLight.";
+  "Este aparelho não está mais liberado para sincronizar. Fale com quem cuida do OncoLight na equipe.";
 const SERVER_ERROR_COPY =
-  "O mediador respondeu com erro. Nada foi perdido; a próxima tentativa envia de novo.";
+  "Algo deu errado no envio. Nada se perdeu, e a próxima tentativa envia tudo de novo.";
 const GENERIC_FAILURE_COPY =
-  "A sincronização não foi concluída. O registro continua guardado neste aparelho.";
+  "A sincronização não terminou desta vez. O que você registrou continua guardado aqui.";
 const NOT_REGISTERED_ERASURE_COPY =
-  "Este aparelho não está registrado no mediador, então não há como apagar o registro nos " +
-  "outros aparelhos. Nada foi apagado.";
+  "Este aparelho ainda não envia registros, então não dá para apagar nos outros aparelhos. " +
+  "Nada foi apagado.";
 
 function copyForFailure(err: unknown): string {
   // Classifies by the underlying cause, not the PullInterruptedError wrapper.

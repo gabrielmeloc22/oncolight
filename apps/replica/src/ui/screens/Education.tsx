@@ -1,40 +1,43 @@
+import { BookOpen, ChevronRight } from "lucide-react";
 import { Link } from "react-router";
 import { educationTopics } from "../../content/education.js";
+import { ScreenHeader } from "../ScreenHeader.js";
 
-// A topic with no sections shows as pending, not a link to an empty article.
 export function Education() {
   return (
-    <div className="p-4">
-      <header className="mb-4">
-        <h1 className="font-display text-2xl">Educação em saúde</h1>
-        <p className="text-sm text-text-muted">Conteúdos, protocolos e referências</p>
-      </header>
+    <div>
+      <ScreenHeader title="Educação em Saúde" subtitle="Conteúdos, protocolos e referências" />
 
-      <ul className="space-y-2">
-        {educationTopics.map((topic) => (
-          <li key={topic.slug}>
-            {topic.sections.length > 0 ? (
+      <div className="p-4">
+        <ul className="grid grid-cols-2 gap-3">
+          {educationTopics.map((topic) => (
+            <li key={topic.slug}>
               <Link
                 to={`/education/${topic.slug}`}
-                className="block rounded-card border border-border bg-surface p-4"
+                className="flex h-full min-h-[170px] flex-col gap-3 rounded-2xl border border-border-subtle bg-surface p-3"
               >
-                <p className="font-medium">{topic.title}</p>
-                <p className="text-sm text-text-muted">{topic.description}</p>
-              </Link>
-            ) : (
-              <div className="rounded-card border border-border bg-surface-muted p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <p className="font-medium text-text-muted">{topic.title}</p>
-                  <span className="whitespace-nowrap rounded-full border border-border px-2 py-0.5 text-xs text-text-muted">
-                    Em preparação
+                <span className="flex h-[87px] w-full items-center justify-center rounded-[14px] bg-brand-50">
+                  <BookOpen className="h-6 w-6 text-brand-700" aria-hidden />
+                </span>
+
+                <span className="flex-1">
+                  <span className="block font-medium text-sm text-text leading-[17.5px]">
+                    {topic.title}
                   </span>
-                </div>
-                <p className="text-sm text-text-muted">{topic.description}</p>
-              </div>
-            )}
-          </li>
-        ))}
-      </ul>
+                  <span className="mt-1 line-clamp-2 block font-medium text-[11px] text-text-muted leading-[16.5px]">
+                    {topic.description}
+                  </span>
+                </span>
+
+                <span className="flex items-center font-medium text-brand-700 text-xs leading-4">
+                  Abrir
+                  <ChevronRight className="ml-0.5 h-3 w-3" aria-hidden />
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </div>
     </div>
   );
 }

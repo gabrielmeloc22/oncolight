@@ -5,6 +5,7 @@ import {
   type AttributeOp,
   absorptionsOf,
   attributesOf,
+  compareVV,
   correctionConflicts,
   type EntityRef,
   type EventOp,
@@ -258,6 +259,7 @@ export type RecentSession = {
   readonly id: string;
   readonly patientId: string;
   readonly patientName: string;
+  readonly diagnosis: string;
   readonly date: string;
 };
 
@@ -266,11 +268,14 @@ export const recentSessions: Projection<RecentSession[]> = {
   name: "recentSessions",
   fold(ops, schema) {
     const sessions = patientsByScope(ops).flatMap(({ ref, bucket }) => {
-      const name = text(attributesOf(bucket, ref, schema).name);
+      const attributes = attributesOf(bucket, ref, schema);
+      const name = text(attributes.name);
+      const diagnosis = text(attributes.diagnosis);
       return eventsOf(bucket, "session", ref.id).map((session) => ({
         id: session.entity.id,
         patientId: ref.id,
         patientName: name,
+        diagnosis,
         date: text((session.payload as unknown as SessionPayload).date),
       }));
     });
@@ -303,6 +308,26 @@ export function actorNames(): Projection<ReadonlyMap<string, string>> {
     },
   };
   return actorNamesProjection;
+}
+
+let deviceNamesProjection: Projection<ReadonlyMap<string, string>> | undefined;
+
+/** Replica id to the name its owner gave it, for screens that must not show a raw id. */
+export function deviceNames(): Projection<ReadonlyMap<string, string>> {
+  if (deviceNamesProjection) return deviceNamesProjection;
+  deviceNamesProjection = {
+    name: "deviceNames",
+    scope: WORKSPACE,
+    fold(ops, schema) {
+      const names = new Map<string, string>();
+      for (const ref of entitiesOf(ops, "device")) {
+        const name = text(attributesOf(ops, ref, schema).name);
+        if (name !== "") names.set(ref.id, name);
+      }
+      return names;
+    },
+  };
+  return deviceNamesProjection;
 }
 
 const cache = new Map<string, Projection<PatientProfile | undefined>>();
@@ -567,6 +592,14 @@ export type AuditEntry = {
    * them into one line without the trail losing an operation.
    */
   readonly field?: string;
+  /** The value this entry wrote, when it wrote one. Raw, as recorded. */
+  readonly value?: string;
+  /** What that field held immediately before, when anything did. */
+  readonly previousValue?: string;
+  /** The session this entry belongs to, so a screen can link to it. */
+  readonly sessionId?: string;
+  /** Field names a correction replaced, for an amendment that replaces values. */
+  readonly replaced?: readonly string[];
 };
 
 const AUDIT_KIND_LABELS: Record<string, string> = {
@@ -633,6 +666,83 @@ const patientAuditCache = new Map<string, Projection<AuditEntry[]>>();
  * here, a retracted operation is marked, not omitted — retraction is the fact this
  * screen exists to make visible. Memoized by id: `select` identifies projections by reference.
  */
+/** Spread form, so an absent previous value adds no key under exactOptionalPropertyTypes. */
+function previousOf(
+  previous: ReadonlyMap<string, string>,
+  opId: string,
+): { previousValue?: string } {
+  const value = previous.get(opId);
+  return value === undefined ? {} : { previousValue: value };
+}
+
+/**
+ * For each attribute operation, the value its own writer had already seen in
+ * that field. Defined as the maximal operation among those causally before it,
+ * so it does not depend on the order operations happened to arrive in. Two
+ * concurrent candidates are separated by id, which every replica agrees on.
+ */
+function previousAttributeValues(
+  ops: readonly Op[],
+  patientId: string,
+): ReadonlyMap<string, string> {
+  const byField = new Map<string, AttributeOp[]>();
+  for (const op of ops) {
+    if (op.type !== "attribute" || op.scope !== patientId) continue;
+    const key = `${op.entity.kind}/${op.entity.id}/${op.field}`;
+    const list = byField.get(key);
+    if (list) list.push(op);
+    else byField.set(key, [op]);
+  }
+
+  const previous = new Map<string, string>();
+  for (const list of byField.values()) {
+    for (const op of list) {
+      const earlier = list.filter((other) => compareVV(other.vv, op.vv) === "before");
+      let best: AttributeOp | undefined;
+      for (const candidate of earlier) {
+        const dominated = earlier.some((other) => compareVV(candidate.vv, other.vv) === "before");
+        if (dominated) continue;
+        if (!best || candidate.id > best.id) best = candidate;
+      }
+      if (best) previous.set(op.id, text(best.value));
+    }
+  }
+  return previous;
+}
+
+/** The session an operation belongs to: its own id for a session, the reference it carries otherwise. */
+function sessionsByOperation(ops: readonly Op[], patientId: string): ReadonlyMap<string, string> {
+  const byOp = new Map<string, string>();
+  for (const op of ops) {
+    if (op.scope !== patientId) continue;
+    if (op.entity.kind === "session") {
+      byOp.set(op.id, op.entity.id);
+      continue;
+    }
+    if (op.type !== "event") continue;
+    const session = (op.payload as { readonly session?: unknown }).session;
+    if (typeof session === "string" && session !== "") byOp.set(op.id, session);
+  }
+  // An amendment belongs to whatever its target belonged to.
+  for (const op of ops) {
+    if (op.type !== "amendment" || op.scope !== patientId) continue;
+    const target = byOp.get(op.target);
+    if (target) byOp.set(op.id, target);
+  }
+  return byOp;
+}
+
+function sessionOf(op: Op, byOp: ReadonlyMap<string, string>): { sessionId?: string } {
+  const id = byOp.get(op.id);
+  return id === undefined ? {} : { sessionId: id };
+}
+
+function replacedOf(op: Op): { replaced?: readonly string[] } {
+  if (op.type !== "amendment" || !("replaces" in op.payload)) return {};
+  const fields = Object.keys(op.payload.replaces).filter((f) => f !== "session");
+  return fields.length === 0 ? {} : { replaced: fields };
+}
+
 export function patientAudit(patientId: string): Projection<AuditEntry[]> {
   const existing = patientAuditCache.get(patientId);
   if (existing) return existing;
@@ -642,6 +752,8 @@ export function patientAudit(patientId: string): Projection<AuditEntry[]> {
     scope: patientId,
     fold(ops) {
       const retracted = retractedIds(ops);
+      const previousValues = previousAttributeValues(ops, patientId);
+      const sessionByOpId = sessionsByOperation(ops, patientId);
       // The wrapped content key is replication plumbing, not part of the clinical trail.
       return ops
         .filter((op) => op.scope === patientId && op.entity.kind !== "patientKey")
@@ -657,6 +769,10 @@ export function patientAudit(patientId: string): Projection<AuditEntry[]> {
             summary: auditSummary(op),
             ...(op.type === "amendment" ? { amends: op.target } : {}),
             ...(op.type === "attribute" && op.field !== "status" ? { field: op.field } : {}),
+            ...(op.type === "attribute" ? { value: text(op.value) } : {}),
+            ...previousOf(previousValues, op.id),
+            ...sessionOf(op, sessionByOpId),
+            ...replacedOf(op),
           }),
         )
         .sort(

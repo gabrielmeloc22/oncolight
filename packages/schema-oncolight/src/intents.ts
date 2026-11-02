@@ -82,6 +82,12 @@ export function registerActor(actorId: string, name: string): OpDraft[] {
   return [attribute({ kind: "actor", id: actorId }, WORKSPACE, "name", name)];
 }
 
+// Named in the workspace scope like an actor: a device's own name is useless to
+// the audit trail unless every other device can read it too.
+export function registerDevice(replicaId: string, name: string): OpDraft[] {
+  return [attribute({ kind: "device", id: replicaId }, WORKSPACE, "name", name)];
+}
+
 // Reserved scope, not either patient's: the decision is about two records at once,
 // and a device must honour it without holding both patients' content keys.
 // Which record survives is derived from the pair, so naming the wrong one here
@@ -156,7 +162,9 @@ export function blankSessionDraft(): SessionDraft {
         GENERAL_SIGNS.map((s) => [s.key, { state: UNANSWERED, notes: "" }]),
       ) as Record<GeneralSignKey, { state: typeof UNANSWERED; notes: string }>,
     },
-    applications: LASER_SITES.map(blankApplication),
+    // Starts empty: the form adds the sites that were actually irradiated,
+    // rather than opening every catalog site as a blank form to scroll past.
+    applications: [],
     hematology: {
       baselineDate: "",
       postChemoDate: "",

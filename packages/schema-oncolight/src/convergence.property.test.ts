@@ -52,7 +52,9 @@ type Row = readonly [label: string, count: number];
 
 function report(title: string, rows: readonly Row[]): void {
   const width = Math.max(...rows.map(([label]) => label.length));
-  const lines = rows.map(([label, count]) => `  ${label.padEnd(width)}  ${String(count).padStart(5)}`);
+  const lines = rows.map(
+    ([label, count]) => `  ${label.padEnd(width)}  ${String(count).padStart(5)}`,
+  );
   console.log(`\n${title} (seed ${REPORT_SEED}, ${NUM_RUNS} runs)\n${lines.join("\n")}\n`);
 }
 

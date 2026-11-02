@@ -35,11 +35,23 @@ describe("App routing", () => {
     await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
   }
 
+  // Sign-in renders before the engine exists, so it used to render outside the
+  // router too. Password recovery is reachable from there and its header
+  // navigates, which left a blank screen.
+  it("opens password recovery from sign-in, before anyone has logged in", async () => {
+    render(<App />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Esqueceu a senha?" }));
+
+    expect(await screen.findByRole("heading", { name: "Esqueci minha senha" })).toBeDefined();
+    expect(screen.getByText(/A senha não pode ser recuperada/)).toBeDefined();
+  });
+
   it("routes /education to the Education screen, not the catch-all", async () => {
     window.history.pushState({}, "", "/education");
     await loginAndWaitForApp();
 
-    expect(await screen.findByRole("heading", { name: "Educação em saúde" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "Educação em Saúde" })).toBeDefined();
     expect(screen.queryByText(/^Olá,/)).toBeNull();
   });
 
@@ -55,7 +67,7 @@ describe("App routing", () => {
     window.history.pushState({}, "", "/about");
     await loginAndWaitForApp();
 
-    expect(await screen.findByRole("heading", { name: "Sobre o OncoLight" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "Sobre o App" })).toBeDefined();
     expect(screen.queryByText(/^Olá,/)).toBeNull();
   });
 
@@ -83,9 +95,9 @@ describe("App routing", () => {
     it("reaches Home from the patient tab, from anywhere in the app", async () => {
       window.history.pushState({}, "", "/education");
       await loginAndWaitForApp();
-      expect(await screen.findByRole("heading", { name: "Educação em saúde" })).toBeDefined();
+      expect(await screen.findByRole("heading", { name: "Educação em Saúde" })).toBeDefined();
 
-      await userEvent.click(screen.getByRole("link", { name: "Início" }));
+      await userEvent.click(screen.getByRole("link", { name: "Paciente" }));
 
       expect(await screen.findByText(/^Olá,/)).toBeDefined();
     });
@@ -94,7 +106,7 @@ describe("App routing", () => {
       window.history.pushState({}, "", "/patients");
       await loginAndWaitForApp();
 
-      const tab = await screen.findByRole("link", { name: "Início" });
+      const tab = await screen.findByRole("link", { name: "Paciente" });
       expect(tab.getAttribute("aria-current")).toBe("page");
       expect(screen.getByRole("link", { name: "Sobre" }).getAttribute("aria-current")).toBeNull();
     });

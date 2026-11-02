@@ -32,7 +32,7 @@ describe("useDraft", () => {
     const { result } = renderHook(() => useDraft<Form>("key-race", { text: "" }));
 
     act(() => {
-      result.current[1]({ text: "typed by user" });
+      result.current.set({ text: "typed by user" });
     });
 
     await act(async () => {
@@ -40,7 +40,7 @@ describe("useDraft", () => {
       await Promise.resolve();
     });
 
-    expect(result.current[0]).toEqual({ text: "typed by user" });
+    expect(result.current.value).toEqual({ text: "typed by user" });
   });
 
   it("without prior typing, the mount read populates the value once it resolves", async () => {
@@ -52,7 +52,7 @@ describe("useDraft", () => {
       await Promise.resolve();
     });
 
-    expect(result.current[0]).toEqual({ text: "stored value" });
+    expect(result.current.value).toEqual({ text: "stored value" });
   });
 
   it("when there is nothing stored, the initial value is kept", async () => {
@@ -64,7 +64,7 @@ describe("useDraft", () => {
       await Promise.resolve();
     });
 
-    expect(result.current[0]).toEqual({ text: "" });
+    expect(result.current.value).toEqual({ text: "" });
   });
 
   it("debounces the write: it does not save on every call, only after the delay", async () => {
@@ -73,9 +73,9 @@ describe("useDraft", () => {
 
     const { result } = renderHook(() => useDraft<Form>("key-debounce", { text: "" }));
     act(() => {
-      result.current[1]({ text: "a" });
-      result.current[1]({ text: "ab" });
-      result.current[1]({ text: "abc" });
+      result.current.set({ text: "a" });
+      result.current.set({ text: "ab" });
+      result.current.set({ text: "abc" });
     });
 
     expect(store.writeDraft).not.toHaveBeenCalled();
@@ -95,7 +95,7 @@ describe("useDraft", () => {
 
     const { result, unmount } = renderHook(() => useDraft<Form>("key-unmount", { text: "" }));
     act(() => {
-      result.current[1]({ text: "last-minute typing" });
+      result.current.set({ text: "last-minute typing" });
     });
 
     unmount();
@@ -108,7 +108,7 @@ describe("useDraft", () => {
     store.readDraft.mockResolvedValue(undefined);
 
     const { result } = renderHook(() => useDraft<Form>("key-discard", { text: "" }));
-    await result.current[2]();
+    await result.current.discard();
 
     expect(store.discardDraft).toHaveBeenCalledWith("key-discard");
   });
@@ -127,7 +127,7 @@ describe("useDraft", () => {
     });
 
     act(() => {
-      result.current[1]({ text: "typed for a" });
+      result.current.set({ text: "typed for a" });
     });
 
     rerender({ key: "key-b" });
@@ -139,6 +139,54 @@ describe("useDraft", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(result.current[0]).toEqual({ text: "stored for b" });
+    expect(result.current.value).toEqual({ text: "stored for b" });
+  });
+});
+
+describe("useDraft, reporting a restored draft", () => {
+  it("says nothing was restored when there is no stored draft", async () => {
+    store.readDraft.mockResolvedValue(undefined);
+
+    const { result } = renderHook(() => useDraft<Form>("k-fresh", { text: "" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(result.current.restored).toBe(false);
+    expect(result.current.value).toEqual({ text: "" });
+  });
+
+  it("reports a restored draft, and keeps saying so while it is edited", async () => {
+    store.readDraft.mockResolvedValue({ text: "stored value" });
+
+    const { result } = renderHook(() => useDraft<Form>("k-restored", { text: "" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.restored).toBe(true);
+
+    // Typing does not make the work saved, so the notice must not vanish.
+    act(() => {
+      result.current.set({ text: "stored value, edited" });
+    });
+    expect(result.current.restored).toBe(true);
+  });
+
+  it("returns to the initial value when the draft is discarded", async () => {
+    store.readDraft.mockResolvedValue({ text: "stored value" });
+
+    const { result } = renderHook(() => useDraft<Form>("k-discard", { text: "" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.value).toEqual({ text: "stored value" });
+
+    await act(async () => {
+      await result.current.discard();
+    });
+
+    expect(result.current.value).toEqual({ text: "" });
+    expect(result.current.restored).toBe(false);
+    expect(store.discardDraft).toHaveBeenCalledWith("k-discard");
   });
 });

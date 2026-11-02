@@ -1,5 +1,5 @@
 import { patientList, recentSessions } from "@multi-class-crdt/schema-oncolight";
-import { RefreshCw } from "lucide-react";
+import { ChevronRight, RefreshCw } from "lucide-react";
 import { Link } from "react-router";
 import { useProjection } from "../../engine-context.js";
 import { localIsoDay as isoDay } from "../../local-day.js";
@@ -56,11 +56,13 @@ export function Home({ actorName }: { actorName: string }) {
 
   return (
     <div>
-      <header className="rounded-b-3xl bg-gradient-to-br from-brand-400 via-brand-500 to-brand-700 p-6 pt-14 text-white">
-        <div className="mb-6 flex items-center justify-between">
+      <header className="rounded-b-[24px] bg-gradient-to-br from-brand-500 to-brand-700 px-6 pt-14 pb-8 text-white">
+        <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Logo className="h-7 w-7" />
-            <span className="font-display text-lg">OncoLight</span>
+            <Logo className="h-[26px] w-[26px]" />
+            <span className="font-display font-medium text-base leading-6 tracking-[-0.16px]">
+              OncoLight
+            </span>
           </div>
           {/* Glanced at, not a fifth tab — stays visible even when not registered. */}
           <Link
@@ -68,7 +70,7 @@ export function Home({ actorName }: { actorName: string }) {
             aria-label={syncLinkLabel(pendingToPublish, divergenceCount)}
             className="relative flex h-9 w-9 items-center justify-center rounded-full bg-white/15 text-white"
           >
-            <RefreshCw className="h-5 w-5" aria-hidden />
+            <RefreshCw className="h-4 w-4" aria-hidden />
             {pendingToPublish > 0 && (
               <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full border border-white/40 bg-white/15 px-1 text-[10px] font-medium text-white">
                 {pendingToPublish}
@@ -82,17 +84,17 @@ export function Home({ actorName }: { actorName: string }) {
             )}
           </Link>
         </div>
-        <p className="text-sm opacity-90">Olá,</p>
-        <h1 className="font-display text-2xl">{actorName}</h1>
+        <p className="pt-5 text-sm leading-5 opacity-80">Olá,</p>
+        <h1 className="font-display font-medium text-xl leading-7">{actorName}</h1>
 
         <div className="mt-5 grid grid-cols-2 gap-3">
-          <div className="rounded-card bg-white/15 p-4">
-            <p className="text-sm opacity-90">Em tratamento</p>
-            <p className="text-3xl">{inTreatment}</p>
+          <div className="rounded-2xl bg-white/15 p-3 backdrop-blur-[8px]">
+            <p className="text-xs leading-4 opacity-80">Em tratamento</p>
+            <p className="pt-1 text-2xl leading-8">{inTreatment}</p>
           </div>
-          <div className="rounded-card bg-white/15 p-4">
-            <p className="text-sm opacity-90">Sessões esta semana</p>
-            <p className="text-3xl">{thisWeek}</p>
+          <div className="rounded-2xl bg-white/15 p-3 backdrop-blur-[8px]">
+            <p className="text-xs leading-4 opacity-80">Sessões esta semana</p>
+            <p className="pt-1 text-2xl leading-8">{thisWeek}</p>
           </div>
         </div>
 
@@ -105,45 +107,60 @@ export function Home({ actorName }: { actorName: string }) {
         )}
       </header>
 
-      <div className="space-y-5 p-4">
-        <section>
-          <div className="mb-2 flex items-baseline justify-between">
-            <h2 className="text-sm text-text-muted">Sessões recentes</h2>
-            <Link to="/patients" className="text-sm text-brand-500">
-              Ver pacientes ›
-            </Link>
-          </div>
+      <section className="px-5 py-6">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="font-display font-medium text-sm text-text-muted leading-5">
+            Sessões recentes
+          </h2>
+          <Link
+            to="/patients"
+            className="flex items-center font-medium text-brand-700 text-xs leading-4"
+          >
+            Ver todos
+            <ChevronRight className="ml-0.5 h-3 w-3" aria-hidden />
+          </Link>
+        </div>
 
-          {sessions.length === 0 ? (
-            <p className="rounded-card border border-border bg-surface p-4 text-sm text-text-muted">
-              Nenhuma sessão registrada ainda.
-            </p>
-          ) : (
-            <ul className="space-y-2">
-              {sessions.slice(0, 5).map((s) => (
-                <li key={s.id}>
-                  <Link
-                    to={`/patients/${s.patientId}`}
-                    className="flex items-center gap-3 rounded-card border border-border bg-surface p-3"
+        {sessions.length === 0 ? (
+          <p className="mt-3 rounded-2xl border border-border-subtle bg-surface p-4 text-sm text-text-muted">
+            Nenhuma sessão registrada ainda.
+          </p>
+        ) : (
+          <ul className="mt-3 overflow-hidden rounded-2xl border border-border-subtle bg-surface">
+            {sessions.slice(0, 5).map((s, i, shown) => (
+              <li key={s.id}>
+                <Link
+                  to={`/patients/${s.patientId}`}
+                  className={`flex items-center gap-3 p-4 ${
+                    i === shown.length - 1 ? "" : "border-border-subtle border-b"
+                  }`}
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-150 font-medium text-base text-brand-700 leading-6">
+                    {s.patientName.trim().charAt(0).toUpperCase() || "?"}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium text-sm text-text leading-5">
+                      {s.patientName || "Sem nome"}
+                    </span>
+                    <span className="block truncate font-medium text-text-muted text-xs leading-4">
+                      {s.diagnosis}
+                    </span>
+                  </span>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-1 font-medium text-xs leading-4 ${
+                      s.date === today
+                        ? "bg-brand-50 text-brand-700"
+                        : "bg-border-subtle text-text-muted"
+                    }`}
                   >
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-50 font-medium text-brand-700">
-                      {s.patientName.trim().charAt(0).toUpperCase() || "?"}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-medium text-text">
-                        {s.patientName || "Sem nome"}
-                      </span>
-                    </span>
-                    <span className="shrink-0 rounded-full bg-brand-50 px-3 py-1 text-xs text-brand-700">
-                      {relativeDay(s.date, today, yesterday)}
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
+                    {relativeDay(s.date, today, yesterday)}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

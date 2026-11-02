@@ -5,10 +5,18 @@ const AUTOSAVE_DELAY_MS = 500;
 
 type Pending<T> = { key: string; value: T };
 
-// Returns [value, set, discard]. Writes are debounced and flushed on unmount or key change, targeting the key captured at write time.
+export type Draft<T> = {
+  readonly value: T;
+  readonly set: (next: T) => void;
+  readonly discard: () => Promise<void>;
+  readonly restored: boolean;
+};
+
+// Writes are debounced and flushed on unmount or key change, targeting the key captured at write time.
 // touched blocks a slow mount read from overwriting text already typed; it resets whenever key changes.
-export function useDraft<T>(key: string, initial: T): [T, (next: T) => void, () => Promise<void>] {
+export function useDraft<T>(key: string, initial: T): Draft<T> {
   const [value, setValue] = useState<T>(initial);
+  const [restored, setRestored] = useState(false);
   const touched = useRef(false);
   const pending = useRef<Pending<T>>();
   const timer = useRef<ReturnType<typeof setTimeout>>();
@@ -19,6 +27,7 @@ export function useDraft<T>(key: string, initial: T): [T, (next: T) => void, () 
     prevKey.current = key;
     touched.current = false;
     setValue(initial);
+    setRestored(false);
   }
 
   useEffect(() => {
@@ -26,6 +35,7 @@ export function useDraft<T>(key: string, initial: T): [T, (next: T) => void, () 
     readDraft<T>(key).then((stored) => {
       if (alive && stored !== undefined && !touched.current) {
         setValue(stored);
+        setRestored(true);
       }
     });
     return () => {
@@ -63,7 +73,9 @@ export function useDraft<T>(key: string, initial: T): [T, (next: T) => void, () 
     }
     pending.current = undefined;
     await discardDraft(key);
+    setValue(initial);
+    setRestored(false);
   }
 
-  return [value, set, discard];
+  return { value, set, discard, restored };
 }

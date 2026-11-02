@@ -4,11 +4,14 @@ import {
   LASER_SITES,
   UNANSWERED,
 } from "@multi-class-crdt/schema-oncolight";
+import { Plus, X } from "lucide-react";
 
 const inputClass = "mt-1 h-11 w-full rounded-xl border border-border px-3 text-text";
 
-// value's first LASER_SITES.length entries are the fixed catalog; the rest are custom sites, seeded with a default name so none reaches the log with an empty site.
-// Keyed by index, not site (user-editable) — safe because value is append-only.
+const CUSTOM = "__custom__";
+
+const CATALOG: readonly string[] = LASER_SITES;
+
 export function Protocol({
   value,
   onChange,
@@ -16,29 +19,52 @@ export function Protocol({
   value: readonly ApplicationPayload[];
   onChange: (next: readonly ApplicationPayload[]) => void;
 }) {
+  const used = new Set(value.map((a) => a.site));
+  const available = LASER_SITES.filter((site) => !used.has(site));
+
   function updateApplication(index: number, patch: Partial<ApplicationPayload>) {
     onChange(
       value.map((application, i) => (i === index ? { ...application, ...patch } : application)),
     );
   }
 
-  function addCustomSite() {
-    const customCount = value.length - LASER_SITES.length;
-    onChange([...value, blankApplication(`Sítio personalizado ${customCount + 1}`)]);
+  function addSite(choice: string) {
+    if (choice === "") return;
+    if (choice === CUSTOM) {
+      const customCount = value.filter((a) => !CATALOG.includes(a.site)).length;
+      onChange([...value, blankApplication(`Sítio personalizado ${customCount + 1}`)]);
+      return;
+    }
+    onChange([...value, blankApplication(choice)]);
+  }
+
+  function removeSite(index: number) {
+    onChange(value.filter((_, i) => i !== index));
   }
 
   return (
-    <div className="space-y-6">
-      <p className="text-xs text-text-muted">
-        Um evento por sítio preenchido — dose, técnica e laser não são compartilhados entre linhas.
+    <div className="space-y-4">
+      <p className="text-text-muted text-xs">
+        Adicione apenas os sítios irradiados. Cada um vira um registro próprio, com a sua dose,
+        técnica e laser.
       </p>
 
       {value.map((application, index) => {
-        const isCustom = index >= LASER_SITES.length;
+        const isCustom = !CATALOG.includes(application.site);
         return (
-          // biome-ignore lint/suspicious/noArrayIndexKey: value is append-only, see the doc comment above.
+          // biome-ignore lint/suspicious/noArrayIndexKey: the site name is editable, so it is not a stable key.
           <fieldset key={index} className="space-y-3 rounded-xl border border-border p-3">
-            <legend className="px-1 text-sm font-medium text-text">{application.site}</legend>
+            <div className="flex items-center justify-between gap-2">
+              <legend className="px-1 font-medium text-sm text-text">{application.site}</legend>
+              <button
+                type="button"
+                onClick={() => removeSite(index)}
+                aria-label={`Remover ${application.site}`}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-text-muted"
+              >
+                <X className="h-4 w-4" aria-hidden />
+              </button>
+            </div>
 
             {isCustom && (
               <label className="block text-sm text-text-muted">
@@ -143,13 +169,31 @@ export function Protocol({
         );
       })}
 
-      <button
-        type="button"
-        onClick={addCustomSite}
-        className="h-12 w-full rounded-xl border border-dashed border-border text-sm font-medium text-text"
-      >
-        + Adicionar sítio personalizado
-      </button>
+      {value.length === 0 && (
+        <p className="rounded-xl border border-border border-dashed p-4 text-center text-sm text-text-muted">
+          Nenhum sítio adicionado ainda.
+        </p>
+      )}
+
+      <label className="block text-sm text-text-muted">
+        Adicionar sítio
+        <div className="mt-1 flex items-center gap-2">
+          <Plus className="h-4 w-4 shrink-0 text-brand-700" aria-hidden />
+          <select
+            value=""
+            onChange={(e) => addSite(e.target.value)}
+            className="h-11 flex-1 rounded-xl border border-border px-3 text-text"
+          >
+            <option value="">Escolher um sítio</option>
+            {available.map((site) => (
+              <option key={site} value={site}>
+                {site}
+              </option>
+            ))}
+            <option value={CUSTOM}>Outro sítio…</option>
+          </select>
+        </div>
+      </label>
     </div>
   );
 }
@@ -168,7 +212,7 @@ function ToggleButton({
       type="button"
       aria-pressed={selected}
       onClick={onClick}
-      className={`min-h-14 rounded-xl border px-2 py-2 text-sm font-medium leading-tight ${
+      className={`min-h-14 rounded-xl border px-2 py-2 font-medium text-sm leading-tight ${
         selected ? "border-brand-500 bg-brand-50 text-brand-700" : "border-border text-text"
       }`}
     >

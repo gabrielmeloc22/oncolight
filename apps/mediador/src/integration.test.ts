@@ -25,6 +25,7 @@ import {
   changeStatus,
   createPatient,
   distributeKey,
+  LASER_SITES,
   patientAudit,
   patientList,
   patientProfile,
@@ -36,6 +37,15 @@ import {
   updatePatient,
 } from "@multi-class-crdt/schema-oncolight";
 import { describe, expect, it, vi } from "vitest";
+
+/**
+ * Sites a session starts with here. A draft now begins with none, because the
+ * form adds the sites actually irradiated; these cases need several present.
+ */
+function seededApplications() {
+  return LASER_SITES.map(blankApplication);
+}
+
 import { type Db, openDb } from "./db.js";
 import { handle } from "./handle.js";
 import { boot, MAX_BODY_BYTES } from "./server.js";
@@ -228,7 +238,7 @@ function fullSessionDraft(): SessionDraft {
         ]),
       ) as typeof base.generalSigns.signs,
     },
-    applications: base.applications.map((a) => ({
+    applications: seededApplications().map((a) => ({
       ...a,
       points: 4,
       doseJoules: 2,
@@ -570,7 +580,7 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
         mucositisGrade: 2 as const,
         description: "Úlcera em mucosa jugal D",
       },
-      applications: base.applications.map((a, i) =>
+      applications: seededApplications().map((a, i) =>
         i === 0
           ? {
               ...a,

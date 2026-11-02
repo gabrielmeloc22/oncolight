@@ -10,7 +10,7 @@ import {
   sessionDetail,
 } from "@multi-class-crdt/schema-oncolight";
 import * as Accordion from "@radix-ui/react-accordion";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, FileClock } from "lucide-react";
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { draftKey } from "../../drafts/store.js";
@@ -64,7 +64,12 @@ function SessionDraftForm({
   const navigate = useNavigate();
   const [confirmingRetraction, setConfirmingRetraction] = useState(false);
   const [retractionReason, setRetractionReason] = useState("");
-  const [draft, setDraft, discard] = useDraft<SessionDraft>(
+  const {
+    value: draft,
+    set: setDraft,
+    discard,
+    restored,
+  } = useDraft<SessionDraft>(
     // Derived from the resolved session, not the route param — a second barrier against the mass-retraction hazard above.
     draftKey(patientId, recorded?.id),
     recorded ? draftFromSession(recorded) : initialDraft(),
@@ -96,6 +101,26 @@ function SessionDraftForm({
       </header>
 
       <div className="space-y-3 p-4">
+        {restored && (
+          <div className="flex items-start gap-3 rounded-card border border-border-subtle bg-brand-50 p-4">
+            <FileClock className="h-5 w-5 shrink-0 text-brand-700" aria-hidden />
+            <div className="min-w-0 flex-1 text-sm leading-6">
+              <p className="font-medium text-text">Rascunho recuperado</p>
+              <p className="pt-1 text-text-muted">
+                Você começou esta sessão antes e não salvou. Continue de onde parou, ou descarte
+                para recomeçar do zero.
+              </p>
+              <button
+                type="button"
+                onClick={() => void discard()}
+                className="mt-2 font-medium text-brand-700 text-sm"
+              >
+                Descartar rascunho
+              </button>
+            </div>
+          </div>
+        )}
+
         <Accordion.Root type="multiple" defaultValue={["header"]} className="space-y-3">
           <Accordion.Item value="header" className="rounded-card border border-border bg-surface">
             <Accordion.Header>
@@ -247,14 +272,14 @@ function SessionDraftForm({
         {recorded !== undefined && (
           <div className="rounded-card border border-border bg-surface p-4">
             {confirmingRetraction ? (
-              <div className="rounded-xl border border-status-deceased/30 bg-status-deceased/5 p-3">
+              <div className="rounded-xl border border-danger-border bg-danger-soft p-3">
                 <p className="mb-3 text-sm">
-                  A retratação retira a sessão inteira, com as avaliações, aplicações, exames e
-                  fotos registrados nela. Nada é apagado: cada registro continua no histórico do
-                  paciente, com o motivo ao lado.
+                  A sessão inteira sai da lista do paciente, com as avaliações, aplicações, exames e
+                  fotos registrados nela. Ela continua no histórico, marcada como removida e com o
+                  motivo.
                 </p>
                 <label htmlFor="retraction-reason" className="mb-1 block text-sm text-text-muted">
-                  Motivo da retratação
+                  Motivo da remoção
                 </label>
                 <textarea
                   id="retraction-reason"
@@ -263,16 +288,14 @@ function SessionDraftForm({
                   className="mb-3 h-20 w-full rounded-xl border border-border p-2 text-sm"
                 />
                 <Action
-                  label="Confirmar retratação"
+                  label="Confirmar remoção"
+                  destructive
                   disabled={retractionReason.trim() === ""}
                   onClick={retract}
                 />
               </div>
             ) : (
-              <Action
-                label="Retratar a sessão inteira"
-                onClick={() => setConfirmingRetraction(true)}
-              />
+              <Action label="Remover esta sessão" onClick={() => setConfirmingRetraction(true)} />
             )}
           </div>
         )}
@@ -285,17 +308,21 @@ function Action({
   label,
   onClick,
   disabled = false,
+  destructive = false,
 }: {
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  destructive?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="h-11 w-full rounded-xl border border-border text-sm disabled:opacity-50"
+      className={`h-11 w-full rounded-xl text-sm disabled:opacity-50 ${
+        destructive ? "bg-danger font-medium text-white" : "border border-border"
+      }`}
     >
       {label}
     </button>

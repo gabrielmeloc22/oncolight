@@ -218,7 +218,7 @@ export function JoinDevice({
 
       <div className="space-y-4 p-4">
         {!ready && (
-          <p role="alert" className="text-sm text-status-deceased">
+          <p role="alert" className="text-sm text-danger">
             {INSECURE_ORIGIN}
           </p>
         )}
@@ -227,7 +227,7 @@ export function JoinDevice({
           <>
             <p className="text-sm text-text-muted">{SCAN_INSTRUCTION}</p>
             {scanWarning && (
-              <p role="alert" className="text-sm text-status-deceased">
+              <p role="alert" className="text-sm text-danger">
                 {scanWarning}
               </p>
             )}
@@ -318,7 +318,7 @@ export function JoinDevice({
             />
 
             {error && (
-              <p role="alert" className="text-sm text-status-deceased">
+              <p role="alert" className="text-sm text-danger">
                 {error}
               </p>
             )}

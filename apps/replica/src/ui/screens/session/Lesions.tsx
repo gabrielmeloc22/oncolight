@@ -27,13 +27,17 @@ export function Lesions({
     <div className="space-y-4">
       <fieldset>
         <legend className="text-sm text-text-muted">Lesões fundamentais</legend>
-        <div className="mt-2 grid grid-cols-2 gap-2">
+        <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1">
           {FUNDAMENTAL_LESIONS.map((lesion) => (
-            <label key={lesion} className="flex items-center gap-2 text-sm text-text">
+            <label
+              key={lesion}
+              className="-mx-2 flex min-h-11 cursor-pointer items-center gap-3 rounded-xl px-2 text-sm text-text"
+            >
               <input
                 type="checkbox"
                 checked={value.fundamental.includes(lesion)}
                 onChange={() => toggleFundamental(lesion)}
+                className="h-5 w-5 shrink-0 accent-brand-500"
               />
               {lesion}
             </label>

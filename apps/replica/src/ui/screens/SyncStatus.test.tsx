@@ -106,20 +106,22 @@ describe("SyncStatus", () => {
     expect(screen.getByText("3 operações aguardando envio.")).toBeDefined();
   });
 
-  it("explains a device that never registered, and what it costs, instead of understating it", () => {
+  it("says a device that never registered keeps its records, and offers the way out", () => {
     mount({ status: "not-registered", pendingToPublish: 5 });
 
     expect(
       screen.getByText(
-        "Este aparelho ainda não está registrado no mediador. Os registros feitos aqui " +
-          "continuam guardados neste aparelho e não são enviados a nenhum outro lugar até que " +
-          "o registro seja concluído. Se este era o único aparelho registrado, peça a quem " +
-          "administra a infraestrutura do OncoLight para reabrir o cadastro no mediador, e " +
-          "registre este aparelho novamente.",
+        "Este aparelho ainda não envia registros. O que você anotar fica guardado aqui até o " +
+          "acesso ser liberado.",
       ),
     ).toBeDefined();
     expect(screen.getByText("5 operações aguardando envio.")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Sincronizar agora" })).toBeNull();
+
+    // The explanation of how to fix it belongs on the screen that fixes it.
+    expect(screen.getByRole("link", { name: "Registrar este aparelho" }).getAttribute("href")).toBe(
+      "/recuperar",
+    );
   });
 
   it("lets the person trigger a sync manually, alongside the automatic triggers", async () => {
@@ -144,13 +146,13 @@ describe("SyncStatus", () => {
       ready({
         pendingToPublish: 2,
         lastError:
-          "O mediador respondeu com erro. Nada foi perdido; a próxima tentativa envia de novo.",
+          "Algo deu errado no envio. Nada se perdeu, e a próxima tentativa envia tudo de novo.",
       }),
     );
 
     expect(
       screen.getByText(
-        "O mediador respondeu com erro. Nada foi perdido; a próxima tentativa envia de novo.",
+        "Algo deu errado no envio. Nada se perdeu, e a próxima tentativa envia tudo de novo.",
       ),
     ).toBeDefined();
     expect(screen.getByText("2 operações aguardando envio.")).toBeDefined();

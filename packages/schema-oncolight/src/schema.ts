@@ -52,6 +52,7 @@ export const schemaOncoLight: Schema = {
     // in the workspace scope, so it outlives what it names.
     erasure: { fields: {} },
     actor: { fields: { name: A, email: A, role: A } },
+    device: { fields: { name: A } },
   },
 };
 

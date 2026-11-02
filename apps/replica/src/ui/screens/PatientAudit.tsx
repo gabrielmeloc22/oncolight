@@ -1,6 +1,7 @@
 import {
   type AuditEntry,
   actorNames,
+  deviceNames,
   patientAudit,
   patientProfile,
 } from "@multi-class-crdt/schema-oncolight";
@@ -9,7 +10,12 @@ import { useProjection } from "../../engine-context.js";
 import { BackLink } from "../BackLink.js";
 import { patientFieldLabel, patientFieldOrder } from "../patient-fields.js";
 
-type AuditNode = AuditEntry & { children: AuditNode[]; alsoFields?: readonly string[] };
+export type AuditNode = AuditEntry & {
+  children: AuditNode[];
+  alsoFields?: readonly string[];
+  /** Set on a row standing for a whole session: how many operations it covers. */
+  grouped?: number;
+};
 
 /**
  * One commit writes a registration field per operation, so filling a form in
@@ -41,6 +47,47 @@ function foldCommits(nodes: readonly AuditNode[]): AuditNode[] {
     out.push(node);
   }
   return out;
+}
+
+/**
+ * One session is one act, so its operations collapse into a single row anchored
+ * on the session's own entry. Each operation stays reachable from the detail
+ * screen, which is where a retraction has to name them individually.
+ */
+export function foldSessions(nodes: readonly AuditNode[]): AuditNode[] {
+  const out: AuditNode[] = [];
+  const anchorFor = new Map<string, number>();
+
+  for (const node of nodes) {
+    const session = node.sessionId;
+    if (session === undefined || node.amends !== undefined) {
+      out.push(node);
+      continue;
+    }
+    const at = anchorFor.get(session);
+    if (at === undefined) {
+      anchorFor.set(session, out.length);
+      out.push({ ...node, grouped: 1 });
+      continue;
+    }
+    const open = out[at];
+    if (!open) continue;
+    out[at] = {
+      ...open,
+      grouped: (open.grouped ?? 1) + 1,
+      // The session's own entry is the one a person recognises, and the one the
+      // detail screen can retract from.
+      ...(node.kind === "session" ? { opId: node.opId, kind: node.kind } : {}),
+      retracted: open.retracted && node.retracted,
+      children: [...open.children, ...node.children],
+    };
+  }
+  return out;
+}
+
+function sessionSummary(node: AuditNode): string {
+  const count = node.grouped ?? 1;
+  return count === 1 ? "Sessão registrada" : `Sessão registrada · ${count} registros`;
 }
 
 function fieldSummary(node: AuditNode): string {
@@ -77,10 +124,11 @@ export function PatientAudit() {
   const patient = useProjection(patientProfile(id));
   const entries = useProjection(patientAudit(id));
   const names = useProjection(actorNames());
+  const devices = useProjection(deviceNames());
 
   if (!patient) return <p className="p-6 text-text-muted">Paciente não encontrado.</p>;
 
-  const roots = foldCommits(buildTree(entries));
+  const roots = foldSessions(foldCommits(buildTree(entries)));
 
   return (
     <div>
@@ -96,7 +144,13 @@ export function PatientAudit() {
         ) : (
           <ul className="space-y-3">
             {roots.map((node) => (
-              <AuditRow key={node.opId} node={node} names={names} />
+              <AuditRow
+                key={node.opId}
+                node={node}
+                names={names}
+                devices={devices}
+                patientId={id}
+              />
             ))}
           </ul>
         )}
@@ -108,13 +162,26 @@ export function PatientAudit() {
   );
 }
 
-function AuditRow({ node, names }: { node: AuditNode; names: ReadonlyMap<string, string> }) {
+function AuditRow({
+  node,
+  names,
+  devices,
+  patientId,
+}: {
+  node: AuditNode;
+  names: ReadonlyMap<string, string>;
+  devices: ReadonlyMap<string, string>;
+  patientId: string;
+}) {
   // An unregistered author falls back to the raw id here, in the screen — the
   // projection only ever reports actors the log actually named.
   const author = names.get(node.actor) ?? node.actor;
   return (
     <li>
-      <div className="rounded-card border border-border bg-surface p-3">
+      <Link
+        to={`/patients/${patientId}/history/${node.opId}`}
+        className="block rounded-card border border-border bg-surface p-3"
+      >
         <div className="flex items-center justify-between gap-2">
           <p className="text-xs text-text-muted">{formatWhen(node.at)}</p>
           {node.retracted && (
@@ -128,20 +195,27 @@ function AuditRow({ node, names }: { node: AuditNode; names: ReadonlyMap<string,
             node.retracted ? "text-text-muted line-through" : "text-text"
           }`}
         >
-          {node.field !== undefined ? fieldSummary(node) : node.summary}
+          {node.grouped !== undefined
+            ? sessionSummary(node)
+            : node.field !== undefined
+              ? fieldSummary(node)
+              : node.summary}
         </p>
         {/* Author and device together: makes replication legible — a person and a machine behind each entry. */}
-        <p
-          className="mt-1 truncate text-xs text-text-muted"
-          title={`Autor: ${author} · Aparelho: ${node.replica}`}
-        >
-          {author} · Aparelho {node.replica}
+        <p className="mt-1 truncate text-text-muted text-xs">
+          {author} · {devices.get(node.replica) ?? "Aparelho sem nome"}
         </p>
-      </div>
+      </Link>
       {node.children.length > 0 && (
         <ul className="ml-4 mt-2 space-y-2 border-l border-border pl-3">
           {node.children.map((child) => (
-            <AuditRow key={child.opId} node={child} names={names} />
+            <AuditRow
+              key={child.opId}
+              node={child}
+              names={names}
+              devices={devices}
+              patientId={patientId}
+            />
           ))}
         </ul>
       )}

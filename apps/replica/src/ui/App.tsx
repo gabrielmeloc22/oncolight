@@ -8,6 +8,8 @@ import { About } from "./screens/About.js";
 import { AddDevice } from "./screens/AddDevice.js";
 import { Article } from "./screens/Article.js";
 import { Attachments } from "./screens/Attachments.js";
+import { AuditEntry } from "./screens/AuditEntry.js";
+import { Changelog } from "./screens/Changelog.js";
 import { DevSeed } from "./screens/DevSeed.js";
 import { DivergenceReview } from "./screens/DivergenceReview.js";
 import { Education } from "./screens/Education.js";
@@ -17,12 +19,21 @@ import { PatientAudit } from "./screens/PatientAudit.js";
 import { PatientForm } from "./screens/PatientForm.js";
 import { PatientList } from "./screens/PatientList.js";
 import { PatientProfile } from "./screens/PatientProfile.js";
+import { RecoverAccess } from "./screens/RecoverAccess.js";
 import { SessionForm } from "./screens/SessionForm.js";
 import { SyncStatus } from "./screens/SyncStatus.js";
+import { Team } from "./screens/Team.js";
 
 export function App() {
   const [vault, setVault] = useState<Vault>();
-  if (!vault) return <Login onLogin={setVault} />;
+
+  if (!vault) {
+    return (
+      <BrowserRouter>
+        <Login onLogin={setVault} />
+      </BrowserRouter>
+    );
+  }
 
   return (
     <EngineProvider vault={vault}>
@@ -36,6 +47,7 @@ export function App() {
               <Route path="patients/:id/edit" element={<PatientForm />} />
               <Route path="patients/:id" element={<PatientProfile />} />
               <Route path="patients/:id/history" element={<PatientAudit />} />
+              <Route path="patients/:id/history/:opId" element={<AuditEntry />} />
               <Route path="patients/:id/sessions/new" element={<SessionForm />} />
               <Route path="patients/:id/sessions/:sessionId" element={<SessionForm />} />
               <Route path="education" element={<Education />} />
@@ -44,7 +56,13 @@ export function App() {
               <Route path="sync" element={<SyncStatus />} />
               <Route path="sync/divergences" element={<DivergenceReview />} />
               <Route path="devices/add" element={<AddDevice vault={vault} />} />
+              <Route
+                path="recuperar"
+                element={<RecoverAccess vault={vault} onVaultChange={setVault} />}
+              />
               <Route path="about" element={<About />} />
+              <Route path="about/equipe" element={<Team />} />
+              <Route path="about/historico" element={<Changelog />} />
               {/* Development-only — never reachable in a production build. */}
               {import.meta.env.DEV && <Route path="dev/seed" element={<DevSeed />} />}
               <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,5 +1,6 @@
 import { amend, createEngine, memoryStore, type Op } from "@multi-class-crdt/engine";
 import { describe, expect, it } from "vitest";
+import { LASER_SITES } from "./instruments.js";
 import {
   amendSession,
   blankApplication,
@@ -18,6 +19,16 @@ import {
   sessionList,
 } from "./projections.js";
 import { schemaOncoLight } from "./schema.js";
+
+/**
+ * The sites a session opens with in these tests. The form now adds sites on
+ * demand, so a draft starts empty; these cases still need several sites with
+ * only some of them filled, which is what a person produces by adding a site
+ * and then leaving it blank.
+ */
+function seededApplications() {
+  return LASER_SITES.map(blankApplication);
+}
 
 // Exports the whole log and reimports it into a fresh engine; every projection must fold the same.
 function engine(replica: string) {
@@ -40,7 +51,7 @@ function filledDraft(): SessionDraft {
       mucositisGrade: 2 as const,
       description: "Úlcera em mucosa jugal D",
     },
-    applications: base.applications.map((a, i) =>
+    applications: seededApplications().map((a, i) =>
       i === 0
         ? {
             ...a,
@@ -259,7 +270,7 @@ describe("replication smoke check", () => {
       ...base,
       header: { ...base.header, date: "2026-09-04", practitioner: "Marina" },
       lesions: { ...base.lesions, mucositisGrade: 1 as const },
-      applications: base.applications.map((a, i) => {
+      applications: seededApplications().map((a, i) => {
         if (i === 0) {
           return {
             ...a,

@@ -35,7 +35,7 @@ const STATUS_LABELS: Record<string, string> = {
  * a claim the system can keep: nothing about a device that keeps a copy and lies.
  */
 const ERASURE_NOTICE =
-  "Apagar não é corrigir. O registro sai do mediador, e nenhum aparelho novo vai recebê-lo. " +
+  "Apagar não é corrigir. O registro deixa de ser enviado, e nenhum aparelho novo vai recebê-lo. " +
   "Os aparelhos que já têm esse registro apagam a parte deles na próxima vez que se " +
   "conectarem — um aparelho que nunca mais se conectar continua com o que já tinha. " +
   "As fotos tiradas neste aparelho ficam guardadas nele e não são apagadas por aqui. " +
@@ -205,7 +205,7 @@ export function PatientProfile() {
               </p>
 
               {confirmingRetraction ? (
-                <div className="rounded-xl border border-status-deceased/30 bg-status-deceased/5 p-3">
+                <div className="rounded-xl border border-danger-border bg-danger-soft p-3">
                   <p className="mb-3 text-sm">
                     A retratação exige um motivo e fica visível no histórico, ao lado do registro
                     original. Ao confirmar, o paciente volta para "{STATUS_LABELS[death.resumesAs]}
@@ -222,6 +222,7 @@ export function PatientProfile() {
                   />
                   <Action
                     label="Confirmar retratação"
+                    destructive
                     disabled={retractionReason.trim() === ""}
                     onClick={() => {
                       record.commit(retractDeath(id, retractionReason, death.deathOpIds));
@@ -253,7 +254,7 @@ export function PatientProfile() {
               )}
 
               {confirmingDeath ? (
-                <div className="rounded-xl border border-status-deceased/30 bg-status-deceased/5 p-3">
+                <div className="rounded-xl border border-danger-border bg-danger-soft p-3">
                   <p className="mb-3 text-sm">
                     Registrar óbito <strong>prevalece</strong> sobre qualquer situação anotada
                     depois, em qualquer aparelho. Um registro equivocado só se corrige por
@@ -261,6 +262,7 @@ export function PatientProfile() {
                   </p>
                   <Action
                     label="Confirmar óbito"
+                    destructive
                     onClick={() => record.commit(changeStatus(id, "deceased"))}
                   />
                 </div>
@@ -308,7 +310,7 @@ export function PatientProfile() {
         <div className="rounded-card border border-border bg-surface p-4">
           <h2 className="mb-3 text-sm text-text-muted">Apagar o cadastro</h2>
           {confirmingErasure ? (
-            <div className="rounded-xl border border-status-deceased/30 bg-status-deceased/5 p-3">
+            <div className="rounded-xl border border-danger-border bg-danger-soft p-3">
               <p className="mb-3 text-sm">{ERASURE_NOTICE}</p>
               <label htmlFor="erasure-reason" className="mb-1 block text-sm text-text-muted">
                 Motivo do apagamento
@@ -320,12 +322,13 @@ export function PatientProfile() {
                 className="mb-3 h-20 w-full rounded-xl border border-border p-2 text-sm"
               />
               {erasureError && (
-                <p role="alert" className="mb-3 text-sm text-status-deceased">
+                <p role="alert" className="mb-3 text-sm text-danger">
                   {erasureError}
                 </p>
               )}
               <Action
                 label={erasing ? "Apagando..." : "Confirmar apagamento"}
+                destructive
                 disabled={erasing || erasureReason.trim() === ""}
                 onClick={erasePatient}
               />
@@ -343,17 +346,21 @@ function Action({
   label,
   onClick,
   disabled = false,
+  destructive = false,
 }: {
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  destructive?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
-      className="h-11 w-full rounded-xl border border-border text-sm disabled:opacity-50"
+      className={`h-11 w-full rounded-xl text-sm disabled:opacity-50 ${
+        destructive ? "bg-danger font-medium text-white" : "border border-border"
+      }`}
     >
       {label}
     </button>
