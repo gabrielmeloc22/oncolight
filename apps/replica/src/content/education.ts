@@ -1,5 +1,7 @@
-// Eight of nine topics carry no sections — left empty rather than inventing plausible clinical guidance, pending nursing review.
-// The ninth, mucosite-oral, is adapted from unreviewed AI-generated content; unreviewed: true makes the Article screen show that.
+// Content comes from the nursing team's own document, transcribed unchanged.
+// The four topics that carry no sections are left empty rather than inventing
+// plausible clinical guidance; mucosite-oral keeps `unreviewed: true` until the
+// team confirms the text there is theirs rather than the earlier draft.
 
 export type EducationSection = {
   readonly heading: string;
@@ -54,13 +56,45 @@ export const educationTopics: readonly EducationTopic[] = [
     slug: "fotobiomodulacao",
     title: "Fotobiomodulação",
     description: "Definição, mecanismo de ação, fotossensibilizador e segurança.",
-    sections: [],
+    sections: [
+      {
+        heading: "Definição",
+        paragraphs: [
+          "A fotobiomodulação é uma terapia não invasiva que utiliza luz de baixa intensidade, nos espectros vermelho e infravermelho, para estimular respostas biológicas nos tecidos, sendo amplamente utilizada na prevenção e tratamento da mucosite oral.",
+        ],
+      },
+      {
+        heading: "Mecanismo de ação",
+        paragraphs: [
+          "A fotobiomodulação atua por meio da absorção da luz por fotorreceptores celulares, promovendo aumento da produção de ATP, estímulo à proliferação celular, síntese de colágeno e modulação da resposta inflamatória, favorecendo o reparo tecidual.",
+        ],
+      },
+      {
+        heading: "Uso de fotossensibilizador",
+        paragraphs: [
+          "Quando associada a um fotossensibilizador (terapia fotodinâmica), a luz promove a formação de espécies reativas de oxigênio com ação antimicrobiana, contribuindo para o controle de infecções locais e redução da dor.",
+        ],
+      },
+      {
+        heading: "Segurança da aplicação",
+        paragraphs: [
+          "Evidências científicas comprovam sua eficácia na prevenção e tratamento da mucosite oral, sendo recomendada pela MASCC/ISOO, e considerada segura e bem tolerada quando respeitados os parâmetros de aplicação e evitada a irradiação sobre áreas tumorais.",
+        ],
+      },
+    ],
   },
   {
     slug: "tecnicas-de-distracao",
     title: "Importância das técnicas de distração",
     description: "Estratégias não farmacológicas em pediatria.",
-    sections: [],
+    sections: [
+      {
+        heading: "Importância das técnicas de distração",
+        paragraphs: [
+          "Estratégias não farmacológicas, como técnicas de distração (música, vídeos e outros estímulos visuais/auditivos), são eficazes para reduzir dor, ansiedade e medo em pacientes pediátricos durante procedimentos, ao desviar a atenção do estímulo doloroso; além disso, melhoram a colaboração da criança, aumentam a aceitabilidade do procedimento, facilitam a execução pelo profissional e favorecem a continuidade do tratamento, devendo ser adaptadas à faixa etária, preferências e contexto clínico para um cuidado mais humanizado e eficaz.",
+        ],
+      },
+    ],
   },
   {
     slug: "protocolos-clinicos",
@@ -72,13 +106,32 @@ export const educationTopics: readonly EducationTopic[] = [
     slug: "boas-praticas-laser",
     title: "Boas práticas na aplicação do laser",
     description: "Checklist de segurança e biossegurança.",
-    sections: [],
+    sections: [
+      {
+        heading: "Boas práticas na aplicação do laser",
+        paragraphs: [
+          "A aplicação da fotobiomodulação deve seguir rigorosos critérios de segurança, técnica e biossegurança para garantir eficácia e proteção, incluindo:",
+          "o uso obrigatório de óculos de proteção por paciente e profissional;",
+          "desinfecção da ponteira com álcool 70% e uso de barreiras (como plástico filme) para evitar contaminação;",
+          "a técnica deve ser pontual, em contato e perpendicular ao tecido, com verificação da potência do equipamento antes e após cada sessão, além do respeito aos parâmetros de dose, tempo e comprimento de onda, evitando aplicação sobre áreas tumorais e realizando avaliação clínica prévia do paciente.",
+        ],
+      },
+    ],
   },
   {
+    // The clinical photographs that illustrate these cases are of identifiable
+    // children and are deliberately not in this repository.
     slug: "casos-clinicos",
     title: "Casos clínicos ilustrativos",
     description: "Linha do tempo fotográfica por caso.",
-    sections: [],
+    sections: [
+      {
+        heading: "Casos clínicos ilustrativos",
+        paragraphs: [
+          "Esta seção apresenta casos clínicos ilustrativos por meio de fotos da evolução clínica, permitindo visualizar, de forma sequencial, as mudanças na mucosa ao longo do tratamento com fotobiomodulação. As imagens evidenciam a redução da inflamação e a progressão da cicatrização, contribuindo para a compreensão prática da eficácia da terapia na rotina assistencial.",
+        ],
+      },
+    ],
   },
   {
     slug: "videos-e-tutoriais",
