@@ -95,7 +95,12 @@ export function cryptoDeps(
   // Invalidated by subscription rather than by comparing log size, because
   // `export` filters and sorts the whole log: reading its length per row made
   // each sealed row cost a sort of everything before it.
-  let cache: Keys | undefined;
+  // The in-flight promise, not the resolved map: publish() seals a whole batch
+  // with Promise.all, so a rebuild is always racing other callers. Holding the
+  // resolved value instead let them read the previous map while the rebuild was
+  // still awaiting, which is every operation of a patient created since the
+  // last sync — their key had just been minted and the stale map lacked it.
+  let cache: Promise<Keys> | undefined;
   let stale = true;
   const unsubscribe = replication.subscribe(() => {
     stale = true;
@@ -104,9 +109,15 @@ export function cryptoDeps(
   async function currentKeys(ws: CryptoKey): Promise<Keys> {
     if (stale || !cache) {
       stale = false;
-      cache = await keyMapFrom(replication.export({}), ws);
+      const building = keyMapFrom(replication.export({}), ws);
+      // A failed rebuild must not be cached as the answer, or every later seal
+      // in this session would keep rejecting with it.
+      building.catch(() => {
+        if (cache === building) cache = undefined;
+      });
+      cache = building;
     }
-    const fromLog = cache;
+    const fromLog = await cache;
     return { workspace: ws, content: (scope) => fromLog.content(scope) ?? harvested.get(scope) };
   }
 

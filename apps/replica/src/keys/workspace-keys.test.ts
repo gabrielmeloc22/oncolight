@@ -192,6 +192,32 @@ describe("cryptoDeps", () => {
     await expect(seal(secondClinical)).resolves.toBeDefined();
   });
 
+  it("seals a whole batch concurrently against the key map as it is now, not the one from before the mint", async () => {
+    const engine = await replicaWith();
+    await engine.record.commit(registerActor("actor-1", "Ana"));
+    const { seal } = cryptoDeps(engine.replication, WORKSPACE_KEY, 0);
+    // One seal first, so a key map is already cached from before any patient existed.
+    const [workspaceOp] = engine.replication.export({});
+    if (!workspaceOp) throw new Error("expected the actor registration in the log");
+    await seal(workspaceOp);
+
+    await commitWithKeys(
+      engine,
+      WORKSPACE_KEY,
+      createPatient("p1", { name: "Ana", diagnosis: "LLA", recordNumber: "0001" }),
+    );
+    const clinical = engine.replication
+      .export({})
+      .filter((o) => o.scope === "p1" && o.entity.kind !== "patientKey");
+    expect(clinical.length).toBeGreaterThan(1);
+
+    // publish() seals its batch with Promise.all, so every one of these races the
+    // rebuild the first of them started. Sealing them one at a time hides it.
+    await expect(Promise.all(clinical.map((op) => seal(op)))).resolves.toHaveLength(
+      clinical.length,
+    );
+  });
+
   it("propagates a broken workspace key on open, instead of reporting every row unreadable", async () => {
     const engine = await replicaWith();
     const { open } = cryptoDeps(engine.replication, "chave-fake", 0);
