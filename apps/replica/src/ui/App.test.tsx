@@ -47,48 +47,28 @@ describe("App routing", () => {
     expect(screen.getByText(/A senha não pode ser recuperada/)).toBeDefined();
   });
 
-  it("routes /education to the Education screen, not the catch-all", async () => {
-    window.history.pushState({}, "", "/education");
-    await loginAndWaitForApp();
+  // Every unmatched path redirects to Home, so a route that silently stops
+  // resolving looks exactly like a working app. Each one is named here instead.
+  const ROUTES: readonly (readonly [string, string])[] = [
+    ["/education", "Educação em Saúde"],
+    ["/attachments", "Anexos"],
+    ["/about", "Sobre o App"],
+    // This vault never registered, so SyncStatus renders not-registered without faking a mediador.
+    ["/sync", "Sincronização"],
+    // No mediadorToken either, so AddDevice's grant request fails fast — the heading
+    // still proves the route reached it rather than the catch-all.
+    ["/devices/add", "Adicionar aparelho"],
+  ];
 
-    expect(await screen.findByRole("heading", { name: "Educação em Saúde" })).toBeDefined();
-    expect(screen.queryByText(/^Olá,/)).toBeNull();
-  });
+  for (const [path, heading] of ROUTES) {
+    it(`routes ${path} to its own screen, not the catch-all`, async () => {
+      window.history.pushState({}, "", path);
+      await loginAndWaitForApp();
 
-  it("routes /attachments to the Attachments screen, not the catch-all", async () => {
-    window.history.pushState({}, "", "/attachments");
-    await loginAndWaitForApp();
-
-    expect(await screen.findByRole("heading", { name: "Anexos" })).toBeDefined();
-    expect(screen.queryByText(/^Olá,/)).toBeNull();
-  });
-
-  it("routes /about to the About screen, not the catch-all", async () => {
-    window.history.pushState({}, "", "/about");
-    await loginAndWaitForApp();
-
-    expect(await screen.findByRole("heading", { name: "Sobre o App" })).toBeDefined();
-    expect(screen.queryByText(/^Olá,/)).toBeNull();
-  });
-
-  // This vault never registered, so the screen renders not-registered without faking a mediador.
-  it("routes /sync to the SyncStatus screen, not the catch-all", async () => {
-    window.history.pushState({}, "", "/sync");
-    await loginAndWaitForApp();
-
-    expect(await screen.findByRole("heading", { name: "Sincronização" })).toBeDefined();
-    expect(screen.queryByText(/^Olá,/)).toBeNull();
-  });
-
-  // No mediadorToken on this vault, so the grant request fails fast — the heading
-  // still proves the route reaches AddDevice and not the catch-all.
-  it("routes /devices/add to the AddDevice screen, not the catch-all", async () => {
-    window.history.pushState({}, "", "/devices/add");
-    await loginAndWaitForApp();
-
-    expect(await screen.findByRole("heading", { name: "Adicionar aparelho" })).toBeDefined();
-    expect(screen.queryByText(/^Olá,/)).toBeNull();
-  });
+      expect(await screen.findByRole("heading", { name: heading })).toBeDefined();
+      expect(screen.queryByText(/^Olá,/)).toBeNull();
+    });
+  }
 
   // An installed PWA has no back button, so every screen needs an explicit way back to Home.
   describe("returning to Home", () => {

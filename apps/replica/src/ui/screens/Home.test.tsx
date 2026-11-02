@@ -131,134 +131,72 @@ describe("Home", () => {
       };
     }
 
-    it("stays visible even when this device never registered with a mediador", async () => {
-      show(await engine(), { status: "not-registered", pendingToPublish: 0 });
-
-      const link = screen.getByRole("link", { name: "Sincronização" });
-      expect(link.getAttribute("href")).toBe("/sync");
-      expect(within(link).queryByText(/^\d+$/)).toBeNull();
-    });
-
-    it("shows the icon alone when there is nothing waiting to publish", async () => {
-      show(await engine(), ready());
-
-      const link = screen.getByRole("link", { name: "Sincronização" });
-      expect(within(link).queryByText(/^\d+$/)).toBeNull();
-    });
-
-    it("badges the real count even when this device never registered with a mediador", async () => {
-      show(await engine(), { status: "not-registered", pendingToPublish: 7 });
-
-      const link = screen.getByRole("link", {
-        name: "Sincronização, 7 operações aguardando envio",
-      });
-      expect(within(link).getByText("7")).toBeDefined();
-    });
-
-    it("badges the count of operations waiting to publish, naming it in the accessible name too", async () => {
-      show(await engine(), ready({ pendingToPublish: 3 }));
-
-      const link = screen.getByRole("link", {
-        name: "Sincronização, 3 operações aguardando envio",
-      });
-      expect(within(link).getByText("3")).toBeDefined();
-    });
-
-    it("names the singular count in the accessible name", async () => {
-      show(await engine(), ready({ pendingToPublish: 1 }));
-
-      const link = screen.getByRole("link", {
-        name: "Sincronização, 1 operação aguardando envio",
-      });
-      expect(within(link).getByText("1")).toBeDefined();
-    });
-
-    it("badges unresolved divergences too, naming them in the accessible name", async () => {
-      show(
-        await engine(),
+    // The badge is the only place the app volunteers that something needs
+    // attention, so each state is checked for its wording and its digits
+    // together. Which divergences count at all is isActionableDivergence's own test.
+    const cases: readonly (readonly [string, SyncState, string, readonly string[]])[] = [
+      ["nothing waiting", ready(), "Sincronização", []],
+      [
+        "nothing waiting, and never registered",
+        { status: "not-registered", pendingToPublish: 0 },
+        "Sincronização",
+        [],
+      ],
+      [
+        "one operation waiting",
+        ready({ pendingToPublish: 1 }),
+        "Sincronização, 1 operação aguardando envio",
+        ["1"],
+      ],
+      [
+        "several operations waiting",
+        ready({ pendingToPublish: 3 }),
+        "Sincronização, 3 operações aguardando envio",
+        ["3"],
+      ],
+      [
+        "one divergence",
+        ready({ divergences: [fakeDivergence("op-1")] }),
+        "Sincronização, 1 divergência aguardando revisão",
+        ["1"],
+      ],
+      [
+        "several divergences",
         ready({ divergences: [fakeDivergence("op-1"), fakeDivergence("op-2")] }),
-      );
+        "Sincronização, 2 divergências aguardando revisão",
+        ["2"],
+      ],
+      [
+        // Divergences are named first: they need a human more urgently.
+        "a backlog and a divergence at once",
+        ready({ pendingToPublish: 4, divergences: [fakeDivergence("op-1")] }),
+        "Sincronização, 1 divergência aguardando revisão, 4 operações aguardando envio",
+        ["1", "4"],
+      ],
+      [
+        // A device that never registered still has local work, and no divergences to show.
+        "a backlog on a device that never registered",
+        { status: "not-registered", pendingToPublish: 7 },
+        "Sincronização, 7 operações aguardando envio",
+        ["7"],
+      ],
+    ];
 
-      const link = screen.getByRole("link", {
-        name: "Sincronização, 2 divergências aguardando revisão",
+    for (const [name, state, accessibleName, digits] of cases) {
+      it(`names and badges ${name}`, async () => {
+        show(await engine(), state);
+
+        const link = screen.getByRole("link", { name: accessibleName });
+        expect(link.getAttribute("href")).toBe("/sync");
+        // The two badges sit at opposite corners, so which comes first in the DOM
+        // carries no meaning; the aria-label is what a screen reader announces.
+        expect(
+          within(link)
+            .queryAllByText(/^\d+$/)
+            .map((b) => b.textContent)
+            .sort(),
+        ).toEqual([...digits].sort());
       });
-      expect(within(link).getByText("2")).toBeDefined();
-    });
-
-    it("names the singular divergence count in the accessible name", async () => {
-      show(await engine(), ready({ divergences: [fakeDivergence("op-1")] }));
-
-      const link = screen.getByRole("link", {
-        name: "Sincronização, 1 divergência aguardando revisão",
-      });
-      expect(within(link).getByText("1")).toBeDefined();
-    });
-
-    it("names both counts together when a backlog and a divergence coexist", async () => {
-      show(await engine(), ready({ pendingToPublish: 4, divergences: [fakeDivergence("op-1")] }));
-
-      // Divergences are named first — they need a human more urgently.
-      const link = screen.getByRole("link", {
-        name: "Sincronização, 1 divergência aguardando revisão, 4 operações aguardando envio",
-      });
-      expect(within(link).getByText("1")).toBeDefined();
-      expect(within(link).getByText("4")).toBeDefined();
-    });
-
-    // A status divergence is already permanently resolved (see schema.ts) — never a human's to review.
-    it("does not badge a status divergence, since the record already stands", async () => {
-      show(
-        await engine(),
-        ready({
-          divergences: [
-            fakeDivergence("op-1"),
-            {
-              kind: "value",
-              entity: { kind: "patient", id: "p1" },
-              field: "status",
-              ops: ["op-2" as never],
-            },
-          ],
-        }),
-      );
-
-      const link = screen.getByRole("link", {
-        name: "Sincronização, 1 divergência aguardando revisão",
-      });
-      expect(within(link).getByText("1")).toBeDefined();
-    });
-
-    // The actor registry is infrastructure, not a patient's record — nothing here for a human to review.
-    it("does not badge a divergence on the actor entity", async () => {
-      show(
-        await engine(),
-        ready({
-          divergences: [
-            fakeDivergence("op-1"),
-            {
-              kind: "value",
-              entity: { kind: "actor", id: "actor-1" },
-              field: "name",
-              ops: ["op-2" as never],
-            },
-          ],
-        }),
-      );
-
-      const link = screen.getByRole("link", {
-        name: "Sincronização, 1 divergência aguardando revisão",
-      });
-      expect(within(link).getByText("1")).toBeDefined();
-    });
-
-    it("badges a not-registered device's backlog without adding a divergence badge to it", async () => {
-      show(await engine(), { status: "not-registered", pendingToPublish: 7 });
-
-      const link = screen.getByRole("link", {
-        name: "Sincronização, 7 operações aguardando envio",
-      });
-      expect(within(link).getAllByText(/^\d+$/)).toHaveLength(1);
-      expect(within(link).getByText("7")).toBeDefined();
-    });
+    }
   });
 });

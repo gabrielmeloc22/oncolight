@@ -1,4 +1,4 @@
-import { createEngine, memoryStore } from "@multi-class-crdt/engine";
+import { createEngine, type Divergence, memoryStore } from "@multi-class-crdt/engine";
 import { createPatient, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -28,6 +28,10 @@ function ready(overrides: Partial<ReadyState> = {}): SyncState {
   };
 }
 
+function divergence(field: string): Divergence {
+  return { kind: "value", entity: { kind: "patient", id: "p1" }, field, ops: ["op-1" as never] };
+}
+
 function mount(state: SyncState) {
   render(
     <MemoryRouter>
@@ -54,18 +58,7 @@ describe("SyncStatus", () => {
   });
 
   it("shows divergences awaiting human judgement", () => {
-    mount(
-      ready({
-        divergences: [
-          {
-            kind: "value",
-            entity: { kind: "patient", id: "p1" },
-            field: "name",
-            ops: ["op-1" as never, "op-2" as never],
-          },
-        ],
-      }),
-    );
+    mount(ready({ divergences: [divergence("name")] }));
 
     expect(screen.getByText("1 divergência aguardando revisão humana.")).toBeDefined();
   });
@@ -158,109 +151,43 @@ describe("SyncStatus", () => {
     expect(screen.getByText("2 operações aguardando envio.")).toBeDefined();
   });
 
-  describe("every remaining branch of copy, pinned so the file-header comment is true", () => {
-    it("the singular count waiting to be published", () => {
-      mount(ready({ pendingToPublish: 1 }));
-      expect(screen.getByText("1 operação aguardando envio.")).toBeDefined();
-    });
+  // One sentence per branch, so a plural that reads wrong in Portuguese shows up
+  // here. The divergence filter has its own test; these are only its wording.
+  describe("every count's own wording", () => {
+    const cases: readonly (readonly [Partial<ReadyState>, string])[] = [
+      [{ pendingToPublish: 1 }, "1 operação aguardando envio."],
+      [{ pendingToPublish: 0 }, "Nada aguardando envio."],
+      [
+        { gaps: { "aparelho-2": 1 } },
+        "Aparelho aparelho-2: 1 operação conhecida, ainda não recebida.",
+      ],
+      [{ gaps: {} }, "Nada pendente de outros aparelhos."],
+      [{ divergences: [] }, "Nenhuma divergência aguardando revisão."],
+      [
+        { divergences: [divergence("notes"), divergence("diagnosis")] },
+        "2 divergências aguardando revisão humana.",
+      ],
+    ];
 
-    it("nothing waiting to be published", () => {
-      mount(ready({ pendingToPublish: 0 }));
-      expect(screen.getByText("Nada aguardando envio.")).toBeDefined();
-    });
+    for (const [state, sentence] of cases) {
+      it(sentence, () => {
+        mount(ready(state));
+        expect(screen.getByText(sentence)).toBeDefined();
+      });
+    }
+  });
 
-    it("the singular gap, one operation known and not received", () => {
-      mount(ready({ gaps: { "aparelho-2": 1 } }));
-      expect(
-        screen.getByText("Aparelho aparelho-2: 1 operação conhecida, ainda não recebida."),
-      ).toBeDefined();
-    });
+  it("names every section, so no count is left without a heading", () => {
+    mount(ready());
 
-    it("no gaps at all, checked and confirmed empty", () => {
-      mount(ready({ gaps: {} }));
-      expect(screen.getByText("Nada pendente de outros aparelhos.")).toBeDefined();
-    });
-
-    it("no divergences awaiting review", () => {
-      mount(ready({ divergences: [] }));
-      expect(screen.getByText("Nenhuma divergência aguardando revisão.")).toBeDefined();
-    });
-
-    it("more than one divergence awaiting review", () => {
-      mount(
-        ready({
-          divergences: [
-            {
-              kind: "value",
-              entity: { kind: "patient", id: "p1" },
-              field: "name",
-              ops: ["op-1" as never],
-            },
-            {
-              kind: "value",
-              entity: { kind: "patient", id: "p1" },
-              field: "diagnosis",
-              ops: ["op-2" as never],
-            },
-          ],
-        }),
-      );
-      expect(screen.getByText("2 divergências aguardando revisão humana.")).toBeDefined();
-    });
-
-    // A status divergence is already permanently resolved (see schema.ts) — never a human's to review.
-    it("does not count a status divergence, since the record already stands", () => {
-      mount(
-        ready({
-          divergences: [
-            {
-              kind: "value",
-              entity: { kind: "patient", id: "p1" },
-              field: "name",
-              ops: ["op-1" as never],
-            },
-            {
-              kind: "value",
-              entity: { kind: "patient", id: "p1" },
-              field: "status",
-              ops: ["op-2" as never],
-            },
-          ],
-        }),
-      );
-      expect(screen.getByText("1 divergência aguardando revisão humana.")).toBeDefined();
-    });
-
-    // The actor registry is infrastructure, not a patient's record — nothing here for a human to review.
-    it("does not count a divergence on the actor entity", () => {
-      mount(
-        ready({
-          divergences: [
-            {
-              kind: "value",
-              entity: { kind: "patient", id: "p1" },
-              field: "name",
-              ops: ["op-1" as never],
-            },
-            {
-              kind: "value",
-              entity: { kind: "actor", id: "actor-1" },
-              field: "name",
-              ops: ["op-2" as never],
-            },
-          ],
-        }),
-      );
-      expect(screen.getByText("1 divergência aguardando revisão humana.")).toBeDefined();
-    });
-
-    it("the section headings", () => {
-      mount(ready());
-      expect(screen.getByRole("heading", { name: "Aguardando envio" })).toBeDefined();
-      expect(screen.getByRole("heading", { name: "Aguardando recebimento" })).toBeDefined();
-      expect(screen.getByRole("heading", { name: "Divergências" })).toBeDefined();
-      expect(screen.getByRole("heading", { name: "Aparelhos" })).toBeDefined();
-    });
+    for (const name of [
+      "Aguardando envio",
+      "Aguardando recebimento",
+      "Divergências",
+      "Aparelhos",
+    ]) {
+      expect(screen.getByRole("heading", { name })).toBeDefined();
+    }
   });
 });
 

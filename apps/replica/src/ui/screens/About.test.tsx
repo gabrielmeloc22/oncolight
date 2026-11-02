@@ -13,14 +13,18 @@ function renderAbout() {
 }
 
 describe("About", () => {
-  it("states what the app does, since Home no longer carries this text", () => {
+  // Home no longer carries either sentence, so this screen is the only place
+  // that says what the app is for and who may use it.
+  it("states what the app does, and that its use is restricted", () => {
     renderAbout();
+
     expect(
       screen.getByText(
         "Ferramenta digital para acompanhamento clínico da fotobiomodulação no manejo de mucosite " +
           "oral em pacientes pediátricos oncológicos.",
       ),
     ).toBeDefined();
+    expect(screen.getByText(/Uso restrito a profissionais de saúde/)).toBeDefined();
   });
 
   it("names the build it is running, rather than a number written by hand", () => {
@@ -43,10 +47,5 @@ describe("About", () => {
     expect(screen.getByRole("link", { name: /Contato e suporte/ }).getAttribute("href")).toBe(
       `mailto:${SUPPORT_EMAIL}`,
     );
-  });
-
-  it("marks the app as restricted to health professionals", () => {
-    renderAbout();
-    expect(screen.getByText(/Uso restrito a profissionais de saúde/)).toBeDefined();
   });
 });
