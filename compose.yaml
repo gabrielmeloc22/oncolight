@@ -1,0 +1,38 @@
+# Runs the whole system on one host, with no dependency on any cloud provider.
+#
+#   docker compose up --build
+#
+# The application is then at http://localhost:8080, and the mediador answers on
+# the same origin, so no cross-origin configuration is needed.
+
+services:
+  mediador:
+    build:
+      context: .
+      dockerfile: apps/mediador/Dockerfile
+    environment:
+      ONCOLIGHT_PORT: "8080"
+      ONCOLIGHT_DB_PATH: /data/oncolight.db
+    volumes:
+      # The log is a SQLite file on one volume. Run exactly one mediador: a
+      # second would get its own empty volume and a log that never reconciles.
+      - oncolight-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+
+  replica:
+    build:
+      context: .
+      dockerfile: apps/replica/Dockerfile
+    depends_on:
+      - mediador
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+volumes:
+  oncolight-data:

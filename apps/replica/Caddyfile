@@ -1,0 +1,21 @@
+:8080 {
+	encode gzip
+
+	# `handle` blocks, not bare directives: Caddy sorts `try_files` ahead of
+	# `reverse_proxy`, so a plain matcher would see every one of these paths
+	# already rewritten to /index.html. `handle` blocks are mutually exclusive
+	# and run in the order written.
+	@mediador path /health /replicas /admissions /log /erasures
+	handle @mediador {
+		# The mediador answers on this same origin, so no cross-origin request is
+		# made and ONCOLIGHT_ALLOWED_ORIGIN does not need to be set.
+		reverse_proxy mediador:8080
+	}
+
+	handle {
+		root * /srv
+		# Routing lives in the client, so an unknown path is the application, not a 404.
+		try_files {path} /index.html
+		file_server
+	}
+}
