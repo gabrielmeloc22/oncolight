@@ -1,9 +1,26 @@
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type BlobStore, openBlobs } from "./blobs.js";
 import { type Db, openDb } from "./db.js";
 import { handle } from "./handle.js";
 
 const BASE = "https://mediador.local";
+
+// The log is in memory, so the photographs get a directory of their own per test.
+let blobDirectory = "";
+let blobs: BlobStore;
+
+beforeEach(() => {
+  blobDirectory = mkdtempSync(join(tmpdir(), "oncolight-handle-"));
+  blobs = openBlobs(blobDirectory);
+});
+
+afterEach(() => {
+  rmSync(blobDirectory, { recursive: true, force: true });
+});
 
 function hashOf(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -17,6 +34,7 @@ async function registerReplica(db: Db, replicaId: string): Promise<string> {
       body: JSON.stringify({ replicaId }),
     }),
     db,
+    blobs,
   );
   const body = (await res.json()) as { token: string };
   return body.token;
@@ -30,6 +48,7 @@ function joinReplica(db: Db, replicaId: string, grant?: string): Promise<Respons
       body: JSON.stringify({ replicaId, grant }),
     }),
     db,
+    blobs,
   );
 }
 
@@ -40,6 +59,7 @@ async function createAdmission(db: Db, token: string): Promise<string> {
       headers: { Authorization: `Bearer ${token}` },
     }),
     db,
+    blobs,
   );
   const body = (await res.json()) as { grant: string };
   return body.grant;
@@ -53,6 +73,7 @@ function erase(db: Db, token: string, opIds: readonly string[]): Promise<Respons
       body: JSON.stringify({ opIds }),
     }),
     db,
+    blobs,
   );
 }
 
@@ -68,7 +89,7 @@ async function drain(
   let since = 0;
 
   for (;;) {
-    const res = await handle(new Request(`${BASE}${path}?since=${since}`, { headers }), db);
+    const res = await handle(new Request(`${BASE}${path}?since=${since}`, { headers }), db, blobs);
     const rows = (await res.json()) as { mark: number }[];
     pages++;
     const last = rows.at(-1);
@@ -97,6 +118,7 @@ describe("handle", () => {
           body: JSON.stringify({ replicaId: "replica-a" }),
         }),
         db,
+        blobs,
       );
 
       expect(res.status).toBe(201);
@@ -130,7 +152,7 @@ describe("handle", () => {
 
   describe("POST /admissions", () => {
     it("refuses to mint a grant without a token", async () => {
-      const res = await handle(new Request(`${BASE}/admissions`, { method: "POST" }), db);
+      const res = await handle(new Request(`${BASE}/admissions`, { method: "POST" }), db, blobs);
 
       expect(res.status).toBe(401);
     });
@@ -177,7 +199,7 @@ describe("handle", () => {
 
   describe("authorization on /log", () => {
     it("refuses log access without a token", async () => {
-      const getRes = await handle(new Request(`${BASE}/log?since=0`), db);
+      const getRes = await handle(new Request(`${BASE}/log?since=0`), db, blobs);
       const postRes = await handle(
         new Request(`${BASE}/log`, {
           method: "POST",
@@ -185,6 +207,7 @@ describe("handle", () => {
           body: JSON.stringify([{ opId: "op-1", payload: "payload-1" }]),
         }),
         db,
+        blobs,
       );
 
       expect(getRes.status).toBe(401);
@@ -194,7 +217,7 @@ describe("handle", () => {
     it("refuses log access with an unknown token", async () => {
       const headers = { Authorization: "Bearer not-a-registered-token" };
 
-      const getRes = await handle(new Request(`${BASE}/log?since=0`, { headers }), db);
+      const getRes = await handle(new Request(`${BASE}/log?since=0`, { headers }), db, blobs);
       const postRes = await handle(
         new Request(`${BASE}/log`, {
           method: "POST",
@@ -202,6 +225,7 @@ describe("handle", () => {
           body: JSON.stringify([{ opId: "op-1", payload: "payload-1" }]),
         }),
         db,
+        blobs,
       );
 
       expect(getRes.status).toBe(401);
@@ -222,10 +246,11 @@ describe("handle", () => {
           body: JSON.stringify([op]),
         }),
         db,
+        blobs,
       );
       expect(publishRes.status).toBe(200);
 
-      const pullRes = await handle(new Request(`${BASE}/log?since=0`, { headers }), db);
+      const pullRes = await handle(new Request(`${BASE}/log?since=0`, { headers }), db, blobs);
       expect(pullRes.status).toBe(200);
       const rows = (await pullRes.json()) as { mark: number; payload: string }[];
       expect(rows).toEqual([{ mark: 1, payload: op.payload }]);
@@ -245,10 +270,11 @@ describe("handle", () => {
           body: JSON.stringify([{ opId: "op-opaque", payload: notOperationJson }]),
         }),
         db,
+        blobs,
       );
       expect(publishRes.status).toBe(200);
 
-      const pullRes = await handle(new Request(`${BASE}/log?since=0`, { headers }), db);
+      const pullRes = await handle(new Request(`${BASE}/log?since=0`, { headers }), db, blobs);
       const rows = (await pullRes.json()) as { mark: number; payload: string }[];
       expect(rows).toEqual([{ mark: 1, payload: notOperationJson }]);
     });
@@ -256,7 +282,7 @@ describe("handle", () => {
 
   describe("authorization on /erasures", () => {
     it("refuses erasure access without a token", async () => {
-      const getRes = await handle(new Request(`${BASE}/erasures?since=0`), db);
+      const getRes = await handle(new Request(`${BASE}/erasures?since=0`), db, blobs);
       const postRes = await handle(
         new Request(`${BASE}/erasures`, {
           method: "POST",
@@ -264,6 +290,7 @@ describe("handle", () => {
           body: JSON.stringify({ opIds: ["op-1"] }),
         }),
         db,
+        blobs,
       );
 
       expect(getRes.status).toBe(401);
@@ -274,7 +301,7 @@ describe("handle", () => {
     it("refuses erasure access with an unknown token", async () => {
       const headers = { Authorization: "Bearer not-a-registered-token" };
 
-      const getRes = await handle(new Request(`${BASE}/erasures?since=0`, { headers }), db);
+      const getRes = await handle(new Request(`${BASE}/erasures?since=0`, { headers }), db, blobs);
       const postRes = await handle(
         new Request(`${BASE}/erasures`, {
           method: "POST",
@@ -282,6 +309,7 @@ describe("handle", () => {
           body: JSON.stringify({ opIds: ["op-1"] }),
         }),
         db,
+        blobs,
       );
 
       expect(getRes.status).toBe(401);
@@ -299,7 +327,7 @@ describe("handle", () => {
       const res = await erase(db, token, ["op-1"]);
 
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ erased: 1 });
+      expect(await res.json()).toEqual({ erased: 1, blobsRemoved: 0 });
       expect(db.since(0, 10)).toEqual([{ mark: 2, payload: "payload-2" }]);
     });
 
@@ -310,8 +338,8 @@ describe("handle", () => {
       const first = await erase(db, token, ["op-1"]);
       const second = await erase(db, token, ["op-1"]);
 
-      expect(await first.json()).toEqual({ erased: 1 });
-      expect(await second.json()).toEqual({ erased: 0 });
+      expect(await first.json()).toEqual({ erased: 1, blobsRemoved: 0 });
+      expect(await second.json()).toEqual({ erased: 0, blobsRemoved: 0 });
       expect(db.erasedSince(0, 10)).toEqual([{ mark: 1, opId: "op-1" }]);
     });
 
@@ -327,6 +355,7 @@ describe("handle", () => {
           body: JSON.stringify([op]),
         }),
         db,
+        blobs,
       );
       await erase(db, token, [op.opId]);
 
@@ -337,6 +366,7 @@ describe("handle", () => {
           body: JSON.stringify([op]),
         }),
         db,
+        blobs,
       );
 
       expect(repush.status).toBe(200);
@@ -358,6 +388,7 @@ describe("handle", () => {
             body,
           }),
           db,
+          blobs,
         );
         statuses.push(res.status);
       }
@@ -375,6 +406,7 @@ describe("handle", () => {
       const firstPage = await handle(
         new Request(`${BASE}/erasures?since=0`, { headers: { Authorization: `Bearer ${token}` } }),
         db,
+        blobs,
       );
       expect((await firstPage.json()) as readonly unknown[]).toHaveLength(500);
 
@@ -395,6 +427,7 @@ describe("handle", () => {
           headers: { Authorization: `Bearer ${token}` },
         }),
         db,
+        blobs,
       );
 
       expect(await res.json()).toEqual([{ mark: 1, opId: "op-1" }]);
@@ -410,7 +443,10 @@ describe("handle", () => {
       for (let index = 1; index <= total; index++) db.append(`op-${index}`, `payload-${index}`);
 
       const erasedIds = Array.from({ length: 151 }, (_, index) => `op-${index + 300}`);
-      expect(await (await erase(db, token, erasedIds)).json()).toEqual({ erased: 151 });
+      expect(await (await erase(db, token, erasedIds)).json()).toEqual({
+        erased: 151,
+        blobsRemoved: 0,
+      });
 
       const { marks, pages } = await drain(db, token, "/log");
 
@@ -426,7 +462,7 @@ describe("handle", () => {
 
   describe("GET /health", () => {
     it("answers without requiring a token", async () => {
-      const res = await handle(new Request(`${BASE}/health`), db);
+      const res = await handle(new Request(`${BASE}/health`), db, blobs);
 
       expect(res.status).toBe(200);
     });
@@ -437,6 +473,7 @@ describe("handle", () => {
       return handle(
         new Request(`${BASE}/log?since=0`, { headers: { Authorization: `Bearer ${token}` } }),
         db,
+        blobs,
       );
     }
 
@@ -448,6 +485,7 @@ describe("handle", () => {
           body: JSON.stringify({ replicaId }),
         }),
         db,
+        blobs,
       );
     }
 
@@ -487,6 +525,7 @@ describe("handle", () => {
           body: JSON.stringify([{ opId: "op-1", payload: "selado" }]),
         }),
         db,
+        blobs,
       );
 
       expect(res.status).toBe(403);
@@ -516,6 +555,7 @@ describe("handle", () => {
       const res = await handle(
         new Request(`${BASE}/replicas`, { headers: { Authorization: `Bearer ${a}` } }),
         db,
+        blobs,
       );
       const listed = (await res.json()) as { replicaId: string; revokedAt?: number }[];
 
@@ -523,7 +563,7 @@ describe("handle", () => {
       expect(listed.map((r) => r.replicaId)).toEqual(["replica-a", "replica-b"]);
       expect(listed[1]?.revokedAt).toBeGreaterThan(0);
       // No token, no device list: it names every device in the workspace.
-      expect((await handle(new Request(`${BASE}/replicas`), db)).status).toBe(401);
+      expect((await handle(new Request(`${BASE}/replicas`), db, blobs)).status).toBe(401);
     });
 
     it("carries CORS headers on a refusal, or a browser reads it as a network failure", async () => {
@@ -533,6 +573,114 @@ describe("handle", () => {
       const res = await pull(b);
 
       expect(res.headers.get("Access-Control-Allow-Origin")).toBeTruthy();
+    });
+  });
+
+  describe("POST /blobs/:name and GET /blobs/:name — photographs", () => {
+    const PHOTO = new TextEncoder().encode("sealed photograph bytes");
+    const NAME = createHash("sha256").update(PHOTO).digest("hex");
+
+    function store(token: string, name: string, bytes: Uint8Array): Promise<Response> {
+      return handle(
+        new Request(`${BASE}/blobs/${name}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          // Copied so the body is backed by an ArrayBuffer of its own, which is
+          // the only typed array a Request will take.
+          body: new Uint8Array(bytes),
+        }),
+        db,
+        blobs,
+      );
+    }
+
+    function fetchBlob(token: string | undefined, name: string): Promise<Response> {
+      return handle(
+        new Request(`${BASE}/blobs/${name}`, {
+          headers: token === undefined ? {} : { Authorization: `Bearer ${token}` },
+        }),
+        db,
+        blobs,
+      );
+    }
+
+    async function secondDevice(first: string): Promise<string> {
+      const grant = await createAdmission(db, first);
+      const res = await joinReplica(db, "replica-b", grant);
+      return ((await res.json()) as { token: string }).token;
+    }
+
+    it("carries a photograph from the device that took it to another device", async () => {
+      const a = await registerReplica(db, "replica-a");
+      const b = await secondDevice(a);
+
+      expect((await store(a, NAME, PHOTO)).status).toBe(201);
+
+      const res = await fetchBlob(b, NAME);
+      expect(res.status).toBe(200);
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(PHOTO);
+      // Sealed bytes, never an image a browser should try to render.
+      expect(res.headers.get("Content-Type")).toBe("application/octet-stream");
+    });
+
+    it("refuses a photograph that does not hash to the name it was sent under", async () => {
+      const a = await registerReplica(db, "replica-a");
+
+      const res = await store(a, NAME, new TextEncoder().encode("different bytes"));
+
+      expect(res.status).toBe(400);
+      expect((await fetchBlob(a, NAME)).status).toBe(404);
+    });
+
+    it("hands a photograph to nobody without a token", async () => {
+      const a = await registerReplica(db, "replica-a");
+      await store(a, NAME, PHOTO);
+
+      expect((await fetchBlob(undefined, NAME)).status).toBe(401);
+      expect((await store("not-a-token", NAME, PHOTO)).status).toBe(401);
+    });
+
+    it("refuses a photograph past the cap rather than filling the volume", async () => {
+      const a = await registerReplica(db, "replica-a");
+      const huge = new Uint8Array(2 * 1024 * 1024 + 1);
+      const name = createHash("sha256").update(huge).digest("hex");
+
+      expect((await store(a, name, huge)).status).toBe(413);
+      expect((await fetchBlob(a, name)).status).toBe(404);
+    });
+
+    it("is not a route at all for a name that is not a hash", async () => {
+      const a = await registerReplica(db, "replica-a");
+
+      // Percent-encoded, or `new URL` would resolve the traversal away before
+      // the router ever saw it.
+      expect((await fetchBlob(a, "%2e%2e%2fetc%2fpasswd")).status).toBe(404);
+      expect((await fetchBlob(a, "short")).status).toBe(404);
+      expect((await fetchBlob(a, NAME.toUpperCase())).status).toBe(404);
+    });
+
+    it("answers 404 for a photograph it never received", async () => {
+      const a = await registerReplica(db, "replica-a");
+
+      expect((await fetchBlob(a, NAME)).status).toBe(404);
+    });
+
+    it("removes the photographs an erasure names, not only the operations", async () => {
+      const a = await registerReplica(db, "replica-a");
+      await store(a, NAME, PHOTO);
+
+      const res = await handle(
+        new Request(`${BASE}/erasures`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${a}` },
+          body: JSON.stringify({ opIds: [], blobNames: [NAME] }),
+        }),
+        db,
+        blobs,
+      );
+
+      expect(await res.json()).toEqual({ erased: 0, blobsRemoved: 1 });
+      expect((await fetchBlob(a, NAME)).status).toBe(404);
     });
   });
 });

@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { BlobStore } from "./blobs.js";
 import type { Db } from "./db.js";
 
 /**
- * The mediador's nine endpoints, over `Request`/`Response`; `node:http`
+ * The mediador's eleven endpoints, over `Request`/`Response`; `node:http`
  * adapts to it in server.ts. The payload is never parsed — dedup runs on
  * `opId` alone. Every response, including errors, carries CORS headers,
  * or a browser's fetch treats a 401/413 as a bare network failure.
@@ -10,6 +11,13 @@ import type { Db } from "./db.js";
 
 /** Cap on one pull's page; the exchange repeats the call until caught up. */
 const PULL_LIMIT = 500;
+
+/**
+ * A photograph compressed on the phone runs to a few hundred KB. The cap leaves
+ * room for a larger one without inviting video onto the volume, under the
+ * 8 MB whole-body cap server.ts already enforces while streaming.
+ */
+const MAX_BLOB_BYTES = 2 * 1024 * 1024;
 
 /** How long an admission grant stays redeemable after it is issued. */
 const GRANT_TTL_MINUTES = 10;
@@ -190,25 +198,89 @@ async function handleRevoke(req: Request, db: Db): Promise<Response> {
   return jsonResponse(200, db.revokeReplica(replicaId.replicaId));
 }
 
-type EraseRequest = { readonly opIds: readonly string[] };
+type EraseRequest = {
+  readonly opIds: readonly string[];
+  /** Blobs the erased operations named; the mediador cannot read them to find out. */
+  readonly blobNames?: readonly string[];
+};
 
-function isEraseRequest(value: unknown): value is EraseRequest {
-  const opIds = (value as { opIds?: unknown } | null)?.opIds;
-  return Array.isArray(opIds) && opIds.every((opId) => typeof opId === "string");
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
-async function handleErase(req: Request, db: Db): Promise<Response> {
+function isEraseRequest(value: unknown): value is EraseRequest {
+  const body = value as { opIds?: unknown; blobNames?: unknown } | null;
+  if (!isStringArray(body?.opIds)) return false;
+  return body.blobNames === undefined || isStringArray(body.blobNames);
+}
+
+async function handleErase(req: Request, db: Db, blobs: BlobStore): Promise<Response> {
   const caller = authenticate(req, db);
   if (!caller.ok) return refuse(caller);
 
   const body = await readJsonBody(req);
   if (!body.ok || !isEraseRequest(body.value)) {
-    return jsonResponse(400, { error: "expected { opIds: string[] }" });
+    return jsonResponse(400, { error: "expected { opIds: string[], blobNames?: string[] }" });
+  }
+
+  // The operation and the photograph it named go together, or a blob outlives
+  // the only record that it ever existed and nothing is left to name it by.
+  let blobsRemoved = 0;
+  for (const name of body.value.blobNames ?? []) {
+    if ((await blobs.remove(name)).removed) blobsRemoved++;
   }
 
   // Counts only the ids newly tombstoned, so a repeat of the same request
   // reports zero rather than claiming to have erased them again.
-  return jsonResponse(200, db.erase(body.value.opIds));
+  return jsonResponse(200, { ...db.erase(body.value.opIds), blobsRemoved });
+}
+
+async function handleStoreBlob(
+  req: Request,
+  db: Db,
+  blobs: BlobStore,
+  name: string,
+): Promise<Response> {
+  const caller = authenticate(req, db);
+  if (!caller.ok) return refuse(caller);
+
+  const bytes = new Uint8Array(await req.arrayBuffer());
+  if (bytes.byteLength === 0) return jsonResponse(400, { error: "empty body" });
+  if (bytes.byteLength > MAX_BLOB_BYTES) {
+    return jsonResponse(413, { error: `a blob may not exceed ${MAX_BLOB_BYTES} bytes` });
+  }
+
+  // Keyed on the contents, so the same photograph sent twice is one photograph.
+  if (!(await blobs.put(name, bytes)).stored) {
+    return jsonResponse(400, { error: "the body does not hash to the name it was sent under" });
+  }
+  return jsonResponse(201, { stored: true });
+}
+
+async function handleFetchBlob(
+  req: Request,
+  db: Db,
+  blobs: BlobStore,
+  name: string,
+): Promise<Response> {
+  const caller = authenticate(req, db);
+  if (!caller.ok) return refuse(caller);
+
+  const stored = await blobs.get(name);
+  if (stored === undefined) return jsonResponse(404, { error: "not found" });
+
+  // Copied into an array of its own: `readFile` answers a Buffer over a pooled
+  // ArrayBuffer, which is not a body a Response will take.
+  return new Response(new Uint8Array(stored), {
+    status: 200,
+    headers: {
+      // Sealed bytes, not an image: nothing here can be rendered without the
+      // patient's key. The name is the contents, so the body can never change,
+      // and it is one patient's photograph, so no shared cache may keep it.
+      "Content-Type": "application/octet-stream",
+      "Cache-Control": "private, max-age=31536000, immutable",
+    },
+  });
 }
 
 function handlePullErasures(req: Request, db: Db, url: URL): Response {
@@ -224,6 +296,7 @@ function handlePullErasures(req: Request, db: Db, url: URL): Response {
 export async function handle(
   req: Request,
   db: Db,
+  blobs: BlobStore,
   allowedOrigin: string = DEFAULT_ALLOWED_ORIGIN,
 ): Promise<Response> {
   const url = new URL(req.url);
@@ -232,14 +305,14 @@ export async function handle(
     return new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) });
   }
 
-  const response = await routeRequest(req, db, url);
+  const response = await routeRequest(req, db, blobs, url);
   for (const [name, value] of Object.entries(corsHeaders(allowedOrigin))) {
     response.headers.set(name, value);
   }
   return response;
 }
 
-async function routeRequest(req: Request, db: Db, url: URL): Promise<Response> {
+async function routeRequest(req: Request, db: Db, blobs: BlobStore, url: URL): Promise<Response> {
   if (req.method === "GET" && url.pathname === "/health") {
     return jsonResponse(200, { status: "ok" });
   }
@@ -269,11 +342,18 @@ async function routeRequest(req: Request, db: Db, url: URL): Promise<Response> {
   }
 
   if (req.method === "POST" && url.pathname === "/erasures") {
-    return handleErase(req, db);
+    return handleErase(req, db, blobs);
   }
 
   if (req.method === "GET" && url.pathname === "/erasures") {
     return handlePullErasures(req, db, url);
+  }
+
+  // A name that is not a hash falls through to 404 rather than reaching storage.
+  const blobName = /^\/blobs\/([0-9a-f]{64})$/.exec(url.pathname)?.[1];
+  if (blobName !== undefined) {
+    if (req.method === "POST") return handleStoreBlob(req, db, blobs, blobName);
+    if (req.method === "GET") return handleFetchBlob(req, db, blobs, blobName);
   }
 
   return jsonResponse(404, { error: "not found" });

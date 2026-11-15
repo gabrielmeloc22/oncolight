@@ -1,4 +1,7 @@
+import { mkdtempSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   amend,
   createEngine,
@@ -46,6 +49,7 @@ function seededApplications() {
   return LASER_SITES.map(blankApplication);
 }
 
+import { openBlobs } from "./blobs.js";
 import { type Db, openDb } from "./db.js";
 import { handle } from "./handle.js";
 import { boot, MAX_BODY_BYTES } from "./server.js";
@@ -56,9 +60,12 @@ import { boot, MAX_BODY_BYTES } from "./server.js";
 
 const BASE = "https://mediador.local";
 
+// No photographs cross this suite; the store exists so the router has one.
+const blobs = openBlobs(mkdtempSync(join(tmpdir(), "oncolight-integration-")));
+
 function directFetch(db: Db): typeof globalThis.fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    return handle(new Request(input, init), db);
+    return handle(new Request(input, init), db, blobs);
   }) as typeof globalThis.fetch;
 }
 
@@ -70,6 +77,7 @@ async function registerReplica(db: Db, replicaId: string): Promise<string> {
       body: JSON.stringify({ replicaId }),
     }),
     db,
+    blobs,
   );
   const body = (await res.json()) as { token: string };
   return body.token;
@@ -462,6 +470,7 @@ describe("two replicas through the real mediador (handle() direct, no socket)", 
     const onePage = await handle(
       new Request(`${BASE}/log?since=0`, { headers: { Authorization: `Bearer ${token}` } }),
       db,
+      blobs,
     );
     const onePageRows = (await onePage.json()) as readonly unknown[];
     expect(onePageRows).toHaveLength(500);
@@ -828,7 +837,7 @@ describe("erasing one patient through the real mediador", () => {
     ]);
     const rowsBefore = db.since(0, 10_000).length;
     const erased = await exA.erase(p1OpIds);
-    expect(erased).toEqual({ erased: p1OpIds.length });
+    expect(erased).toMatchObject({ erased: p1OpIds.length });
     // The rows are gone from the mediador itself, not merely marked.
     expect(db.since(0, 10_000)).toHaveLength(rowsBefore - p1OpIds.length);
     await a.replication.remove(p1OpIds);
@@ -864,6 +873,7 @@ describe("erasing one patient through the real mediador", () => {
         ),
       }),
       db,
+      blobs,
     );
     expect(await stubborn.json()).toEqual({ accepted: 0 });
 

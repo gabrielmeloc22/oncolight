@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { openBlobs } from "./blobs.js";
 import { openDb } from "./db.js";
 import { corsHeaders, DEFAULT_ALLOWED_ORIGIN, handle } from "./handle.js";
 
@@ -120,12 +122,16 @@ export function boot(env: NodeJS.ProcessEnv = process.env): Server {
     );
   }
 
-  const db = openDb(env.ONCOLIGHT_DB_PATH ?? DEFAULT_DB_PATH, { allowReopen });
+  const dbPath = env.ONCOLIGHT_DB_PATH ?? DEFAULT_DB_PATH;
+  const db = openDb(dbPath, { allowReopen });
+  // Beside the log, on the one volume: sizing the disk is the only decision,
+  // and a backup that copies that directory copies the whole system.
+  const blobs = openBlobs(join(dirname(dbPath), "blobs"));
   const allowedOrigin = env.ONCOLIGHT_ALLOWED_ORIGIN ?? DEFAULT_ALLOWED_ORIGIN;
   return createServer(async (req, res) => {
     try {
       const webRequest = await toWebRequest(req);
-      const webResponse = await handle(webRequest, db, allowedOrigin);
+      const webResponse = await handle(webRequest, db, blobs, allowedOrigin);
       await sendWebResponse(webResponse, res);
     } catch (error) {
       reportFailedRequest(error, res, allowedOrigin);
