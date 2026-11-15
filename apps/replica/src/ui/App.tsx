@@ -19,6 +19,7 @@ import { PatientAudit } from "./screens/PatientAudit.js";
 import { PatientForm } from "./screens/PatientForm.js";
 import { PatientList } from "./screens/PatientList.js";
 import { PatientProfile } from "./screens/PatientProfile.js";
+import { PatientRecord } from "./screens/PatientRecord.js";
 import { RecoverAccess } from "./screens/RecoverAccess.js";
 import { SessionForm } from "./screens/SessionForm.js";
 import { SyncStatus } from "./screens/SyncStatus.js";
@@ -46,6 +47,7 @@ export function App() {
               <Route path="patients/new" element={<PatientForm />} />
               <Route path="patients/:id/edit" element={<PatientForm />} />
               <Route path="patients/:id" element={<PatientProfile />} />
+              <Route path="patients/:id/print" element={<PatientRecord />} />
               <Route path="patients/:id/history" element={<PatientAudit />} />
               <Route path="patients/:id/history/:opId" element={<AuditEntry />} />
               <Route path="patients/:id/sessions/new" element={<SessionForm />} />

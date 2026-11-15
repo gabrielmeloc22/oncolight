@@ -101,3 +101,18 @@ a,
 [role="button"] {
   touch-action: manipulation;
 }
+
+/*
+ * The app is a fixed-height scroll container, which prints as a single clipped
+ * page. Print needs the document to flow down instead.
+ */
+@media print {
+  @page {
+    margin: 16mm 14mm;
+  }
+  html,
+  body,
+  #root {
+    height: auto;
+  }
+}

@@ -19,11 +19,11 @@ export function Shell() {
   const { pathname } = useLocation();
 
   return (
-    <div className="flex h-full flex-col bg-surface-muted">
-      <main className="flex-1 overflow-y-auto pb-20">
+    <div className="flex h-full flex-col bg-surface-muted print:h-auto print:bg-white">
+      <main className="flex-1 overflow-y-auto pb-20 print:overflow-visible print:pb-0">
         <Outlet />
       </main>
-      <nav className="fixed inset-x-0 bottom-0 grid grid-cols-4 gap-1 border-border border-t bg-surface px-2 pt-2 pb-6">
+      <nav className="fixed inset-x-0 bottom-0 grid grid-cols-4 gap-1 border-border border-t bg-surface px-2 pt-2 pb-6 print:hidden">
         {tabs.map(({ to, owns, label, Icon }) => {
           const active = isActive(pathname, owns);
           return (

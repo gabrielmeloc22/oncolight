@@ -10,7 +10,7 @@ import {
   sessionList,
   updatePatient,
 } from "@multi-class-crdt/schema-oncolight";
-import { ChevronDown, History, Plus, Zap } from "lucide-react";
+import { ChevronDown, FileDown, History, Plus, Zap } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router";
 import { useProjection, useRecord } from "../../engine-context.js";
@@ -210,6 +210,14 @@ export function PatientProfile() {
             </button>
           )}
         </div>
+
+        <Link
+          to={`/patients/${id}/print`}
+          className="flex h-12 items-center justify-center gap-2 rounded-card border border-border bg-surface font-medium text-sm text-text-body"
+        >
+          <FileDown className="h-4 w-4" aria-hidden />
+          Exportar prontuário em PDF
+        </Link>
 
         <PatientFields patientId={id} patient={patient} />
 
