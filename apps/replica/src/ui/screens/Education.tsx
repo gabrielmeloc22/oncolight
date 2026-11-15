@@ -6,7 +6,7 @@ import { ScreenHeader } from "../ScreenHeader.js";
 export function Education() {
   return (
     <div>
-      <ScreenHeader title="Educação em Saúde" subtitle="Conteúdos, protocolos e referências" />
+      <ScreenHeader title="Educação em Saúde" subtitle="Conteúdos e referências" />
 
       <div className="p-4">
         <ul className="grid grid-cols-2 gap-3">
