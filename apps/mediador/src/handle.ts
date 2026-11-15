@@ -13,11 +13,12 @@ import type { Db } from "./db.js";
 const PULL_LIMIT = 500;
 
 /**
- * A photograph compressed on the phone runs to a few hundred KB. The cap leaves
- * room for a larger one without inviting video onto the volume, under the
- * 8 MB whole-body cap server.ts already enforces while streaming.
+ * Every photograph is compressed on the phone before it is sealed, which puts
+ * one at a few hundred KB. This is the backstop rather than the target, sized
+ * so one volume holds the pilot. It sits under the 8 MB whole-body cap
+ * server.ts already enforces while streaming.
  */
-const MAX_BLOB_BYTES = 2 * 1024 * 1024;
+export const MAX_BLOB_BYTES = 1024 * 1024;
 
 /** How long an admission grant stays redeemable after it is issued. */
 const GRANT_TTL_MINUTES = 10;

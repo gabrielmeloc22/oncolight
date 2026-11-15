@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type BlobStore, openBlobs } from "./blobs.js";
 import { type Db, openDb } from "./db.js";
-import { handle } from "./handle.js";
+import { handle, MAX_BLOB_BYTES } from "./handle.js";
 
 const BASE = "https://mediador.local";
 
@@ -642,9 +642,12 @@ describe("handle", () => {
 
     it("refuses a photograph past the cap rather than filling the volume", async () => {
       const a = await registerReplica(db, "replica-a");
-      const huge = new Uint8Array(2 * 1024 * 1024 + 1);
+      const huge = new Uint8Array(MAX_BLOB_BYTES + 1);
       const name = createHash("sha256").update(huge).digest("hex");
 
+      // One megabyte, with the phone aiming for a few hundred KB. The volume
+      // is 1 GB, so this is what keeps a few thousand photographs fitting.
+      expect(MAX_BLOB_BYTES).toBe(1024 * 1024);
       expect((await store(a, name, huge)).status).toBe(413);
       expect((await fetchBlob(a, name)).status).toBe(404);
     });
