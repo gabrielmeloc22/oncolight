@@ -418,10 +418,11 @@ type Laser = NonNullable<ApplicationPayload["laser"]>;
 const LASER_TIEBREAK: Record<Laser, number> = {
   vermelho_660: 0,
   infravermelho_808: 1,
+  apdt: 2,
 };
 
 // Sorted by declared rank, not object key order.
-const LASER_WAVELENGTHS: readonly Laser[] = (Object.keys(LASER_TIEBREAK) as Laser[]).sort(
+const LASER_MODALITIES: readonly Laser[] = (Object.keys(LASER_TIEBREAK) as Laser[]).sort(
   (a, b) => LASER_TIEBREAK[a] - LASER_TIEBREAK[b],
 );
 
@@ -431,7 +432,7 @@ export type SessionSummary = {
   readonly date: string;
   /** from the `lesoes` assessment of this session, absent if not recorded */
   readonly mucositisGrade?: 0 | 1 | 2 | 3 | 4;
-  /** the wavelength used at most sites, absent if no application recorded */
+  /** the modality used at most sites, absent if no application recorded */
   readonly predominantLaser?: Laser;
   readonly applicationCount: number;
 };
@@ -467,11 +468,11 @@ function mucositisGradeOf(
   return lesions.mucositisGrade;
 }
 
-// Ties go to the lowest-ranked wavelength (deterministic across replicas).
+// Ties go to the lowest-ranked modality (deterministic across replicas).
 function predominantLaserOf(applications: readonly ApplicationPayload[]): Laser | undefined {
   let winner: Laser | undefined;
   let max = 0;
-  for (const laser of LASER_WAVELENGTHS) {
+  for (const laser of LASER_MODALITIES) {
     const count = applications.filter((a) => a.laser === laser).length;
     if (count > max) {
       max = count;

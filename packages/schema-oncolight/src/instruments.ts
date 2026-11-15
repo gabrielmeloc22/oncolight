@@ -100,8 +100,8 @@ export const FUNDAMENTAL_LESIONS = [
 export const LASER_SITES = [
   "Lábios (vermelhão)",
   "Lábios (mucosa)",
-  "Mucosa jugal D",
-  "Mucosa jugal E",
+  "Bochecha D",
+  "Bochecha E",
   "Palato duro",
   "Palato mole",
   "Ventre de língua",

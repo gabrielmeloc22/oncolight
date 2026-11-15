@@ -131,7 +131,7 @@ export function Protocol({
             </fieldset>
 
             <fieldset>
-              <legend className="mb-2 text-sm text-text">Tipo de laser</legend>
+              <legend className="mb-2 text-sm text-text">Tipo de aplicação</legend>
               <div className="grid grid-cols-2 gap-2">
                 <ToggleButton
                   label="Vermelho (660 nm)"
@@ -142,6 +142,11 @@ export function Protocol({
                   label="Infravermelho (808 nm)"
                   selected={application.laser === "infravermelho_808"}
                   onClick={() => updateApplication(index, { laser: "infravermelho_808" })}
+                />
+                <ToggleButton
+                  label="aPDT"
+                  selected={application.laser === "apdt"}
+                  onClick={() => updateApplication(index, { laser: "apdt" })}
                 />
               </div>
             </fieldset>

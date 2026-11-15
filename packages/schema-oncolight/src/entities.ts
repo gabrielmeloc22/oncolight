@@ -54,7 +54,7 @@ export type ApplicationPayload = {
   readonly points: Answered<number>;
   readonly doseJoules: Answered<number>;
   readonly technique: Answered<"continuo" | "varredura">;
-  readonly laser: Answered<"vermelho_660" | "infravermelho_808">;
+  readonly laser: Answered<"vermelho_660" | "infravermelho_808" | "apdt">;
   readonly targetLesion: string;
   readonly notes: string;
 };

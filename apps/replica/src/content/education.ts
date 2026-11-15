@@ -95,12 +95,6 @@ export const educationTopics: readonly EducationTopic[] = [
     ],
   },
   {
-    slug: "protocolos-clinicos",
-    title: "Protocolos clínicos",
-    description: "Documentos padronizados em PDF.",
-    sections: [],
-  },
-  {
     slug: "boas-praticas-laser",
     title: "Boas práticas na aplicação do laser",
     description: "Checklist de segurança e biossegurança.",

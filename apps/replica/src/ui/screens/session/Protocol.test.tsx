@@ -70,4 +70,28 @@ describe("Protocol", () => {
     // Only a custom site exposes its name for editing.
     expect(screen.getByLabelText("Nome do sítio")).toBeDefined();
   });
+
+  it("records aPDT as the application type, and only one type at a time", async () => {
+    render(<Harness />);
+    await userEvent.selectOptions(screen.getByLabelText("Adicionar sítio"), LASER_SITES[0] ?? "");
+
+    await userEvent.click(screen.getByRole("button", { name: "Vermelho (660 nm)" }));
+    await userEvent.click(screen.getByRole("button", { name: "aPDT" }));
+
+    expect(screen.getByRole("button", { name: "aPDT" })).toHaveProperty("ariaPressed", "true");
+    expect(screen.getByRole("button", { name: "Vermelho (660 nm)" })).toHaveProperty(
+      "ariaPressed",
+      "false",
+    );
+  });
+
+  it("offers the cheek sites under the name the team actually says", () => {
+    render(<Harness />);
+
+    const offered = screen.getAllByRole("option").map((o) => (o as HTMLOptionElement).value);
+
+    expect(offered).toContain("Bochecha D");
+    expect(offered).toContain("Bochecha E");
+    expect(offered.filter((site) => site.startsWith("Mucosa jugal"))).toEqual([]);
+  });
 });

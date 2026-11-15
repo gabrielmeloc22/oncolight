@@ -142,14 +142,14 @@ describe("groupSessionRecord", () => {
       header: { ...d.header, date: "2026-09-01" },
       applications: [
         { ...blankApplicationFor(), site: "Palato duro", points: 4, doseJoules: 2 },
-        { ...blankApplicationFor(), site: "Mucosa jugal D", points: 2, doseJoules: 1 },
+        { ...blankApplicationFor(), site: "Bochecha D", points: 2, doseJoules: 1 },
       ] as typeof d.applications,
     }));
 
     const laser = groupSessionRecord(detail).find((g) => g.heading.startsWith("Aplicações"));
     // Order belongs to the projection; what matters is that each site is named.
     expect(new Set(laser?.items.map((i) => i.title))).toEqual(
-      new Set(["Palato duro", "Mucosa jugal D"]),
+      new Set(["Palato duro", "Bochecha D"]),
     );
   });
 
@@ -168,5 +168,20 @@ describe("groupSessionRecord", () => {
 
     expect(labels).toContain("Número de pontos");
     expect(labels).not.toContain("Observações");
+  });
+
+  it("names the aPDT protocol rather than leaving its raw key in the record", async () => {
+    const detail = await sessionOf((d) => ({
+      ...d,
+      header: { ...d.header, date: "2026-09-01" },
+      applications: [
+        { ...blankApplicationFor(), site: "Palato duro", laser: "apdt" as const },
+      ] as typeof d.applications,
+    }));
+
+    const item = groupSessionRecord(detail).find((g) => g.heading.startsWith("Aplicações"))
+      ?.items[0];
+
+    expect(item?.fields).toContainEqual(["Tipo de aplicação", "aPDT"]);
   });
 });

@@ -44,6 +44,7 @@ const TECHNIQUE_LABEL: Record<string, string> = {
 const LASER_LABEL: Record<string, string> = {
   vermelho_660: "Vermelho (660 nm)",
   infravermelho_808: "Infravermelho (808 nm)",
+  apdt: "aPDT",
 };
 
 function show(value: unknown, labels?: Record<string, string>): string | undefined {
@@ -170,7 +171,7 @@ export function groupSessionRecord(session: SessionDetail): readonly RecordedGro
           ["Número de pontos", show(a.payload.points)],
           ["Dose (J)", show(a.payload.doseJoules)],
           ["Técnica", show(a.payload.technique, TECHNIQUE_LABEL)],
-          ["Tipo de laser", show(a.payload.laser, LASER_LABEL)],
+          ["Tipo de aplicação", show(a.payload.laser, LASER_LABEL)],
           ["Lesão alvo", show(a.payload.targetLesion)],
           ["Observações", show(a.payload.notes)],
         ]),

@@ -169,7 +169,7 @@ function demoPatients(now: Date): readonly DemoPatient[] {
                 technique: "continuo",
                 laser: "vermelho_660",
               }),
-              application("Mucosa jugal D", {
+              application("Bochecha D", {
                 points: 2,
                 doseJoules: 4,
                 technique: "varredura",
@@ -195,7 +195,7 @@ function demoPatients(now: Date): readonly DemoPatient[] {
               disposicao: { state: "normal", notes: "" },
             }),
             applications: applications([
-              application("Mucosa jugal D", {
+              application("Bochecha D", {
                 points: 2,
                 doseJoules: 4,
                 technique: "continuo",
@@ -402,7 +402,7 @@ function demoPatients(now: Date): readonly DemoPatient[] {
               plaquetas: { baseline: "210000", postChemo: "150000" },
             }),
             applications: applications([
-              application("Mucosa jugal E", {
+              application("Bochecha E", {
                 points: 2,
                 doseJoules: 4,
                 technique: "continuo",
