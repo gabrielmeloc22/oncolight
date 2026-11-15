@@ -10,11 +10,9 @@ import {
   sealVault,
   type Vault,
 } from "../../auth/vault.js";
-import { clearDrafts } from "../../drafts/store.js";
 import { thisReplicaId } from "../../identity.js";
 import { mediadorBaseUrl } from "../../mediador-url.js";
-import { deleteCursorDatabase } from "../../storage/cursors.js";
-import { deleteDatabase } from "../../storage/dexie.js";
+import { wipeThisDevice } from "../../wipe.js";
 import { PasswordField } from "../PasswordField.js";
 import { ScreenHeader } from "../ScreenHeader.js";
 
@@ -124,22 +122,14 @@ function StartOver({ onBack }: { readonly onBack?: (() => void) | undefined }) {
   const [confirming, setConfirming] = useState(false);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
 
   async function reset(ev: React.FormEvent) {
     ev.preventDefault();
     setBusy(true);
-    setError(undefined);
-    try {
-      localStorage.removeItem("oncolight.cofre");
-      await clearDrafts();
-      await deleteDatabase();
-      await deleteCursorDatabase();
-      location.reload();
-    } catch {
-      setError(FAILED);
-      setBusy(false);
-    }
+    // Best effort, and nothing to report: a store that refuses to be cleared
+    // must not keep the others, and the reload lands on a first-use screen.
+    await wipeThisDevice();
+    location.reload();
   }
 
   return (
@@ -174,7 +164,6 @@ function StartOver({ onBack }: { readonly onBack?: (() => void) | undefined }) {
               autoComplete="off"
               className="h-12 w-full rounded-[14px] bg-field px-3"
             />
-            {error && <Alert>{error}</Alert>}
             <Primary destructive disabled={busy || typed.trim() !== CONFIRMATION}>
               {busy ? "Preparando..." : "Confirmar e começar de novo"}
             </Primary>

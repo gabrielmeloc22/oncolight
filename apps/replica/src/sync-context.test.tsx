@@ -44,10 +44,14 @@ const VAULT: Vault = {
   epoch: 0,
 };
 
+const onRevoked = vi.fn();
+
 function withProviders(e: Engine, vault: Vault) {
   return ({ children }: { children: React.ReactNode }) => (
     <EngineTestProvider engine={e}>
-      <SyncProvider vault={vault}>{children}</SyncProvider>
+      <SyncProvider vault={vault} onRevoked={onRevoked}>
+        {children}
+      </SyncProvider>
     </EngineTestProvider>
   );
 }
@@ -82,6 +86,7 @@ async function settle(result: { current: SyncState }) {
 
 describe("sync-context", () => {
   beforeEach(async () => {
+    onRevoked.mockClear();
     await deleteCursorDatabase();
   });
 
@@ -347,6 +352,43 @@ describe("sync-context", () => {
     expect(result.current.gaps).toBeNull();
   });
 
+  describe("a device the team withdrew", () => {
+    it("is reported once the mediador refuses it, which is the only failure acted on", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("nope", { status: 403 })));
+      const { result } = renderHook(() => useSyncState(), {
+        wrapper: withProviders(await engine(), readyState(VAULT)),
+      });
+
+      await settle(result);
+
+      expect(onRevoked).toHaveBeenCalled();
+    });
+
+    it("is not what an unknown token means, so a 401 clears nothing", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("nope", { status: 401 })));
+      const { result } = renderHook(() => useSyncState(), {
+        wrapper: withProviders(await engine(), readyState(VAULT)),
+      });
+
+      await settle(result);
+
+      // The day the mediador's own database was replaced, every device saw a 401.
+      expect(onRevoked).not.toHaveBeenCalled();
+    });
+
+    it("says nothing about the failed sync, since the screen is already going away", async () => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("nope", { status: 403 })));
+      const { result } = renderHook(() => useSyncState(), {
+        wrapper: withProviders(await engine(), readyState(VAULT)),
+      });
+
+      await settle(result);
+      if (result.current.status !== "ready") throw new Error("unreachable");
+
+      expect(result.current.lastError).toBeNull();
+    });
+  });
+
   describe("maps a sync failure to reassuring pt-BR copy, never the raw English message", () => {
     it("a network-level failure (fetch itself rejects, no HTTP response at all)", async () => {
       const fetchMock = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
@@ -362,7 +404,7 @@ describe("sync-context", () => {
       );
     });
 
-    it("a 401 or 403 response — this device's authorisation was revoked", async () => {
+    it("a 401 response — the mediador does not accept this device's token", async () => {
       const fetchMock = vi.fn().mockResolvedValue(new Response("nope", { status: 401 }));
       vi.stubGlobal("fetch", fetchMock);
       const { result } = renderHook(() => useSyncState(), {
@@ -581,7 +623,9 @@ describe("sync-context", () => {
     const { result, rerender } = renderHook(() => useSyncState(), {
       wrapper: ({ children }: { children: React.ReactNode }) => (
         <EngineTestProvider engine={e}>
-          <SyncProvider vault={currentVault}>{children}</SyncProvider>
+          <SyncProvider vault={currentVault} onRevoked={onRevoked}>
+            {children}
+          </SyncProvider>
         </EngineTestProvider>
       ),
     });
@@ -768,7 +812,7 @@ describe("sync-context", () => {
 
 describe("sync-context erasure", () => {
   /** Answers every route OK and records the bodies sent to /erasures. */
-  function stubWithErasure(ok = true) {
+  function stubWithErasure(ok = true, status = 500) {
     const erasureBodies: unknown[] = [];
     const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
       if (String(url).includes("/erasures") && init?.method === "POST") {
@@ -776,7 +820,7 @@ describe("sync-context erasure", () => {
         return Promise.resolve(
           ok
             ? new Response(JSON.stringify({ erased: erasureBodies.length }), { status: 200 })
-            : new Response(JSON.stringify({ error: "nope" }), { status: 500 }),
+            : new Response(JSON.stringify({ error: "nope" }), { status }),
         );
       }
       return Promise.resolve(new Response("[]", { status: 200 }));
@@ -832,6 +876,27 @@ describe("sync-context erasure", () => {
     expect(e.replication.export({}).filter((op) => op.scope === "p1")).toHaveLength(
       scopeIds.length,
     );
+  });
+
+  it("reports a withdrawal the erasure ran into, without waiting for the next sync", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Teste" }));
+    const scopeIds = e.replication
+      .export({})
+      .filter((op) => op.scope === "p1")
+      .map((op) => op.id);
+    stubWithErasure(false, 403);
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+    await settle(result);
+    const ready = result.current;
+    if (ready.status !== "ready") throw new Error("unreachable");
+
+    const outcome = await act(async () => ready.erase(scopeIds));
+
+    expect(outcome.ok).toBe(false);
+    expect(onRevoked).toHaveBeenCalled();
   });
 
   it("deletes what a tombstone the mediador already holds names, on an ordinary sync", async () => {

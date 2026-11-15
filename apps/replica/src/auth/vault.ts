@@ -84,6 +84,11 @@ export function saveVault(sealed: SealedVault): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(sealed));
 }
 
+/** Leaves the records sealed and unreadable, which is most of what a wipe is. */
+export function forgetVault(): void {
+  localStorage.removeItem(STORAGE_KEY);
+}
+
 /** A malformed record (unknown version, missing field, wrong type) is treated as absent, not an error. */
 function isValidFormat(x: unknown): x is SealedVault {
   if (typeof x !== "object" || x === null) return false;

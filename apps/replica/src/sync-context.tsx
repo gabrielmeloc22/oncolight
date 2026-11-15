@@ -5,6 +5,7 @@ import {
   type ExchangeDeps,
   PullInterruptedError,
   type PullResult,
+  RevokedError,
   type VersionVector,
 } from "@multi-class-crdt/exchange";
 import {
@@ -74,9 +75,23 @@ const NOT_REGISTERED_ERASURE_COPY =
   "Este aparelho ainda não envia registros, então não dá para apagar nos outros aparelhos. " +
   "Nada foi apagado.";
 
+/** Unwraps the PullInterruptedError a failed drain arrives in. */
+function reasonFor(err: unknown): unknown {
+  return err instanceof PullInterruptedError ? err.cause : err;
+}
+
+/**
+ * The one failure that is not worth another attempt, and the only one this app
+ * acts on by itself. An unknown token is not this: a device cleared on a 401
+ * would lose what it had not sent the day the mediador's database was replaced.
+ */
+function isRevocation(err: unknown): boolean {
+  return reasonFor(err) instanceof RevokedError;
+}
+
 function copyForFailure(err: unknown): string {
   // Classifies by the underlying cause, not the PullInterruptedError wrapper.
-  const failure = err instanceof PullInterruptedError ? err.cause : err;
+  const failure = reasonFor(err);
   const raw = failure instanceof Error ? failure.message : String(failure);
   console.error("sync-context: sync attempt failed —", raw);
 
@@ -91,9 +106,15 @@ function copyForFailure(err: unknown): string {
 // Syncs on mount, focus, visibilitychange, online, and a 5-minute timer; online reflects interface state, not reachability.
 export function SyncProvider({
   vault,
+  onRevoked,
   children,
 }: {
   readonly vault: Vault;
+  /**
+   * The mediador has withdrawn this device. Reported rather than acted on here:
+   * what follows is the end of the session, which belongs to the app above.
+   */
+  readonly onRevoked: () => void;
   readonly children: ReactNode;
 }) {
   const replication = useReplication();
@@ -175,17 +196,22 @@ export function SyncProvider({
     let skippedRows = 0;
     // The cursor read can also reject (Dexie version-change races, private-browsing IndexedDB failures).
     let cursor: { readonly lastPublishedVV: VersionVector; readonly lastMark: number } | undefined;
+    let revoked = false;
     try {
       await composed.exchange.publish();
     } catch (err) {
-      sawError = copyForFailure(err);
+      revoked = isRevocation(err);
+      if (!revoked) sawError = copyForFailure(err);
     }
-    try {
-      pulled = await composed.exchange.requestSince();
-      skippedRows = pulled.unreadable;
-    } catch (err) {
-      if (err instanceof PullInterruptedError) skippedRows = err.partial.unreadable;
-      sawError = sawError ?? copyForFailure(err);
+    if (!revoked) {
+      try {
+        pulled = await composed.exchange.requestSince();
+        skippedRows = pulled.unreadable;
+      } catch (err) {
+        if (err instanceof PullInterruptedError) skippedRows = err.partial.unreadable;
+        revoked = isRevocation(err);
+        if (!revoked) sawError = sawError ?? copyForFailure(err);
+      }
     }
     try {
       cursor = await composed.cursors.read();
@@ -196,6 +222,12 @@ export function SyncProvider({
     const shouldRerun = rerunRequested.current;
     rerunRequested.current = false;
     if (!mounted.current) return;
+    // Nothing further is worth reporting: this device is about to be cleared.
+    if (revoked) {
+      setSyncing(false);
+      onRevoked();
+      return;
+    }
     if (cursor) setLastPublishedVV(cursor.lastPublishedVV);
     // Only set on a completed pull; collapsing to {} on failure would read as "checked".
     if (pulled) setGaps(pulled.gaps);
@@ -204,7 +236,7 @@ export function SyncProvider({
     setLastError(sawError);
     setSyncing(false);
     if (shouldRerun) void syncNow();
-  }, [composed]);
+  }, [composed, onRevoked]);
 
   const erase = useCallback(
     async (opIds: readonly OpId[]): Promise<EraseOutcome> => {
@@ -215,6 +247,7 @@ export function SyncProvider({
         // would leave them replicating from everywhere else.
         await composed.exchange.erase(opIds);
       } catch (err) {
+        if (isRevocation(err)) onRevoked();
         return { ok: false, error: copyForFailure(err) };
       }
       // The tombstone drain would reach these anyway on a later sync; doing it
@@ -222,7 +255,7 @@ export function SyncProvider({
       await replication.remove(opIds);
       return { ok: true };
     },
-    [composed, replication],
+    [composed, replication, onRevoked],
   );
 
   useEffect(() => {

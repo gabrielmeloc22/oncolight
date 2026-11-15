@@ -226,7 +226,7 @@ describe("SyncStatus, wired to a real provider", () => {
     render(
       <MemoryRouter>
         <EngineTestProvider engine={e}>
-          <SyncProvider vault={VAULT}>
+          <SyncProvider vault={VAULT} onRevoked={() => {}}>
             <SyncStatus />
           </SyncProvider>
         </EngineTestProvider>
@@ -260,7 +260,7 @@ describe("SyncStatus, wired to a real provider", () => {
     render(
       <MemoryRouter>
         <EngineTestProvider engine={e}>
-          <SyncProvider vault={VAULT}>
+          <SyncProvider vault={VAULT} onRevoked={() => {}}>
             <SyncStatus />
           </SyncProvider>
         </EngineTestProvider>
@@ -322,7 +322,7 @@ describe("SyncStatus, wired to a real provider", () => {
     render(
       <MemoryRouter>
         <EngineTestProvider engine={a}>
-          <SyncProvider vault={VAULT}>
+          <SyncProvider vault={VAULT} onRevoked={() => {}}>
             <SyncStatus />
           </SyncProvider>
         </EngineTestProvider>

@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router";
 import type { Vault } from "../auth/vault.js";
 import { EngineProvider } from "../engine-context.js";
 import { SyncProvider } from "../sync-context.js";
+import { wipeThisDevice } from "../wipe.js";
 import { Shell } from "./Shell.js";
 import { About } from "./screens/About.js";
+import { AccessRevoked } from "./screens/AccessRevoked.js";
 import { AddDevice } from "./screens/AddDevice.js";
 import { Article } from "./screens/Article.js";
 import { Attachments } from "./screens/Attachments.js";
@@ -28,6 +30,17 @@ import { Team } from "./screens/Team.js";
 
 export function App() {
   const [vault, setVault] = useState<Vault>();
+  const [revoked, setRevoked] = useState(false);
+
+  // Stable, or every render would hand SyncProvider a new callback and restart
+  // the sync cycle it keys on. The wipe runs after the screen has changed, so a
+  // nurse is never left watching a tree read from stores being deleted.
+  const onRevoked = useCallback(() => {
+    setRevoked(true);
+    void wipeThisDevice();
+  }, []);
+
+  if (revoked) return <AccessRevoked />;
 
   if (!vault) {
     return (
@@ -39,7 +52,7 @@ export function App() {
 
   return (
     <EngineProvider vault={vault}>
-      <SyncProvider vault={vault}>
+      <SyncProvider vault={vault} onRevoked={onRevoked}>
         <BrowserRouter>
           <Routes>
             <Route element={<Shell />}>

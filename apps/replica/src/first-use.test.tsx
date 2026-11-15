@@ -5,7 +5,7 @@ import {
   sessionDetail,
   sessionList,
 } from "@multi-class-crdt/schema-oncolight";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openVault, readVault } from "./auth/vault.js";
@@ -26,9 +26,16 @@ type Row = { readonly mark: number; readonly payload: string };
  */
 function fakeMediador() {
   const rows: Row[] = [];
+  let withdrawn = false;
 
   const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
     const path = new URL(String(url), "http://x");
+
+    // What the mediador answers a device whose access the team withdrew. It is
+    // 403 rather than 401 precisely so a replica can tell the two apart.
+    if (withdrawn && path.pathname !== "/replicas") {
+      return Promise.resolve(new Response(JSON.stringify({ error: "revoked" }), { status: 403 }));
+    }
 
     if (init?.method === "POST" && path.pathname === "/replicas") {
       return Promise.resolve(new Response(JSON.stringify({ token: "tok-1" }), { status: 201 }));
@@ -53,7 +60,12 @@ function fakeMediador() {
   });
 
   vi.stubGlobal("fetch", fetchMock);
-  return { rows };
+  return {
+    rows,
+    withdraw() {
+      withdrawn = true;
+    },
+  };
 }
 
 /** The workspace key the app sealed into its own vault — what admission hands a second device. */
@@ -188,5 +200,34 @@ describe("a first session, end to end", () => {
       date: SESSION_DATE,
       practitioner: "Ana Carolina",
     });
+  }, 60_000);
+});
+
+/**
+ * The other end of the same composition: a device the team withdrew learns of it
+ * on its next sync, and the app it is running has to stop being usable.
+ */
+describe("a device the team withdrew", () => {
+  it("clears what it held and says so, rather than landing on a login screen", async () => {
+    const mediador = fakeMediador();
+
+    render(<App />);
+    await userEvent.type(screen.getByLabelText("Seu nome"), "Ana Carolina");
+    await userEvent.type(screen.getByLabelText("Senha"), PASSWORD);
+    await userEvent.type(screen.getByLabelText("Confirmar senha"), PASSWORD);
+    await userEvent.click(screen.getByRole("button", { name: "Criar acesso" }));
+    expect(await screen.findByText("Ana Carolina", {}, { timeout: 20_000 })).toBeDefined();
+    expect(readVault()).toBeDefined();
+
+    mediador.withdraw();
+    fireEvent(window, new Event("focus"));
+
+    expect(
+      await screen.findByRole("heading", { name: "Acesso retirado" }, { timeout: 20_000 }),
+    ).toBeDefined();
+    // The sealed records go, so the password that opened them opens nothing.
+    await waitFor(() => expect(readVault()).toBeUndefined());
+    // The id stays: a device that forgot it could register again as a new one.
+    expect(localStorage.getItem("oncolight.replica.id")).not.toBeNull();
   }, 60_000);
 });
