@@ -101,6 +101,19 @@ describe("PatientRecord", () => {
     expect(screen.getByText("Sessão de 01/10/2026")).toBeDefined();
   });
 
+  it("writes a date the way a Brazilian document reads it, not as stored", async () => {
+    const e = await engineWith({
+      name: "Ana Beatriz",
+      diagnosis: "LLA",
+      birthDate: "2015-04-02",
+    });
+
+    mount(e);
+
+    expect(screen.getByText("02/04/2015")).toBeDefined();
+    expect(screen.queryByText("2015-04-02")).toBeNull();
+  });
+
   it("leaves out a field nobody filled, so the export is not a page of empty labels", async () => {
     const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA" });
 

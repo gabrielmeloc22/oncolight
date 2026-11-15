@@ -90,7 +90,11 @@ export function PatientRecord() {
                 {filled.map((f) => (
                   <div key={f.field}>
                     <dt className="text-text-muted text-xs">{f.label}</dt>
-                    <dd className="pt-0.5 text-sm leading-5">{String(patient[f.field])}</dd>
+                    <dd className="pt-0.5 text-sm leading-5">
+                      {f.type === "date"
+                        ? brDate(String(patient[f.field]))
+                        : String(patient[f.field])}
+                    </dd>
                   </div>
                 ))}
               </dl>
