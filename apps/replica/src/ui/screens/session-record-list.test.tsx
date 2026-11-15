@@ -194,7 +194,54 @@ describe("groupSessionRecord", () => {
 
     const exam = groupSessionRecord(detail).find((g) => g.heading === "Exame hematológico");
 
-    expect(exam?.items[0]?.fields).toContainEqual(["Data de base", "20/08/2026"]);
-    expect(exam?.items[0]?.fields).toContainEqual(["Data pós-quimioterapia", "03/09/2026"]);
+    expect(exam?.items[0]?.fields).toContainEqual(["Data da coleta (basal)", "20/08/2026"]);
+    expect(exam?.items[0]?.fields).toContainEqual(["Data da coleta (pós-QT)", "03/09/2026"]);
+  });
+
+  it("carries the counts themselves, which are the reason the exam is in the record", async () => {
+    const detail = await sessionOf((d) => ({
+      ...d,
+      header: { ...d.header, date: "2026-09-01" },
+      hematology: {
+        ...d.hematology,
+        values: {
+          ...d.hematology.values,
+          hemoglobina: { baseline: "12,4", postChemo: "10,8" },
+          plaquetas: { baseline: "", postChemo: "140000" },
+        },
+      },
+    }));
+
+    const fields = groupSessionRecord(detail).find((g) => g.heading === "Exame hematológico")
+      ?.items[0]?.fields;
+
+    expect(fields).toContainEqual(["Hemoglobina (g/dL) — basal", "12,4"]);
+    expect(fields).toContainEqual(["Hemoglobina (g/dL) — pós-QT", "10,8"]);
+    expect(fields).toContainEqual(["Plaquetas (/mm³) — pós-QT", "140000"]);
+    // A cell nobody filled is absent, not a row of blanks between the ones that count.
+    expect(fields?.map(([label]) => label)).not.toContain("Plaquetas (/mm³) — basal");
+  });
+
+  it("carries what the nurse wrote in the header, not only who saw the patient", async () => {
+    const detail = await sessionOf((d) => ({
+      ...d,
+      header: {
+        ...d.header,
+        date: "2026-09-01",
+        complaint: "Ardência leve ao mastigar.",
+        indication: "profilaxia",
+        acceptability: "regular",
+        oralHygiene: "Bochecho com solução salina.",
+        notes: "Retorno em uma semana.",
+      },
+    }));
+
+    const fields = groupSessionRecord(detail).find((g) => g.heading === "Sessão")?.items[0]?.fields;
+
+    expect(fields).toContainEqual(["Queixa principal", "Ardência leve ao mastigar."]);
+    expect(fields).toContainEqual(["Indicação da laserterapia", "Profilaxia"]);
+    expect(fields).toContainEqual(["Aceitabilidade", "Regular"]);
+    expect(fields).toContainEqual(["Higiene oral", "Bochecho com solução salina."]);
+    expect(fields).toContainEqual(["Observações", "Retorno em uma semana."]);
   });
 });

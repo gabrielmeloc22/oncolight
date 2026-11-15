@@ -4,12 +4,18 @@ import {
   CHIMES_FACES,
   CHIMES_QUESTIONS,
   GENERAL_SIGNS,
+  HEMATOLOGY_ANALYTES,
   MUCOSITIS_GRADES,
   OAG_CATEGORIES,
   type SessionDetail,
   UNANSWERED,
 } from "@multi-class-crdt/schema-oncolight";
 import { ChevronDown } from "lucide-react";
+import {
+  ACCEPTABILITY_LABELS,
+  INDICATION_LABELS,
+  sessionFieldLabel,
+} from "./session/session-fields.js";
 
 export type RecordedItem = {
   readonly opId: OpId;
@@ -150,9 +156,16 @@ export function groupSessionRecord(session: SessionDetail): readonly RecordedGro
       {
         opId: session.header.opId,
         title: "Sessão",
+        // Every field the header form records: a record that drops the complaint
+        // or the acceptability is not the session the nurse wrote down.
         fields: pairs([
-          ["Data", showDate(header.date)],
-          ["Profissional", show(header.practitioner)],
+          [sessionFieldLabel("date"), showDate(header.date)],
+          [sessionFieldLabel("practitioner"), show(header.practitioner)],
+          [sessionFieldLabel("complaint"), show(header.complaint)],
+          [sessionFieldLabel("indication"), show(header.indication, INDICATION_LABELS)],
+          [sessionFieldLabel("acceptability"), show(header.acceptability, ACCEPTABILITY_LABELS)],
+          [sessionFieldLabel("oralHygiene"), show(header.oralHygiene)],
+          [sessionFieldLabel("notes"), show(header.notes)],
         ]),
       },
     ],
@@ -188,7 +201,7 @@ export function groupSessionRecord(session: SessionDetail): readonly RecordedGro
   }
 
   if (session.exam) {
-    const exam = session.exam.payload as unknown as Record<string, unknown>;
+    const exam = session.exam.payload;
     groups.push({
       heading: "Exame hematológico",
       items: [
@@ -196,8 +209,16 @@ export function groupSessionRecord(session: SessionDetail): readonly RecordedGro
           opId: session.exam.opId,
           title: "Exame hematológico",
           fields: pairs([
-            ["Data de base", showDate(exam.baselineDate)],
-            ["Data pós-quimioterapia", showDate(exam.postChemoDate)],
+            ["Data da coleta (basal)", showDate(exam.baselineDate)],
+            ["Data da coleta (pós-QT)", showDate(exam.postChemoDate)],
+            // Written as the nurse typed them, which is why a blank one is simply absent.
+            ...HEMATOLOGY_ANALYTES.flatMap((analyte) => {
+              const cell = exam.values[analyte.key];
+              return [
+                [`${analyte.label} — basal`, show(cell?.baseline)] as const,
+                [`${analyte.label} — pós-QT`, show(cell?.postChemo)] as const,
+              ];
+            }),
           ]),
         },
       ],
