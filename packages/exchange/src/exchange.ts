@@ -27,6 +27,17 @@ export class PullInterruptedError extends Error {
 }
 
 /**
+ * The mediador has withdrawn this replica's access. Every other failure here is
+ * worth retrying; this one never is, and the caller is expected to act on it.
+ */
+export class RevokedError extends Error {
+  constructor(what: string) {
+    super(`exchange: ${what} refused, this replica's access was withdrawn`);
+    this.name = "RevokedError";
+  }
+}
+
+/**
  * `lastPublishedVV` is the caller's causal position, fed back into
  * `export()`. `lastMark` is the server's arrival order, fed into
  * `GET /log?since=`, so the server only ever counts rows.
@@ -80,6 +91,16 @@ function divergenceKey(d: Divergence): string {
     case "identity":
       return `identity/${entity}/${d.other.kind}/${d.other.id}`;
   }
+}
+
+/**
+ * Of the endpoints this client calls, the mediador answers 403 for one reason
+ * only, which is a replica it no longer carries operations for.
+ */
+function failed(what: string, res: { readonly status: number }): Error {
+  return res.status === 403
+    ? new RevokedError(what)
+    : new Error(`exchange: ${what} failed with status ${res.status}`);
 }
 
 /** Duplicated rather than imported, to keep this module free of runtime deps. */
@@ -140,9 +161,7 @@ export function createExchange(deps: ExchangeDeps): {
           headers: { "Content-Type": "application/json", ...authHeader },
           body: JSON.stringify(body),
         });
-        if (!res.ok) {
-          throw new Error(`exchange: publish failed with status ${res.status}`);
-        }
+        if (!res.ok) throw failed("publish", res);
 
         lastPublishedVV = advancePublished(lastPublishedVV, batch);
         await deps.cursors.write({ ...cursor, lastPublishedVV });
@@ -162,9 +181,7 @@ export function createExchange(deps: ExchangeDeps): {
         headers: { "Content-Type": "application/json", ...authHeader },
         body: JSON.stringify({ opIds }),
       });
-      if (!res.ok) {
-        throw new Error(`exchange: erasure failed with status ${res.status}`);
-      }
+      if (!res.ok) throw failed("erasure", res);
       return (await res.json()) as { erased: number };
     },
 
@@ -184,9 +201,7 @@ export function createExchange(deps: ExchangeDeps): {
           const res = await fetchFn(`${deps.baseUrl}/log?since=${cursor.lastMark}`, {
             headers: { ...authHeader },
           });
-          if (!res.ok) {
-            throw new Error(`exchange: pull failed with status ${res.status}`);
-          }
+          if (!res.ok) throw failed("pull", res);
 
           const rows = (await res.json()) as readonly LogRow[];
           // A row that won't open is skipped and counted, not imported, or the
@@ -239,9 +254,7 @@ export function createExchange(deps: ExchangeDeps): {
           const res = await fetchFn(`${deps.baseUrl}/erasures?since=${cursor.lastTombstoneMark}`, {
             headers: { ...authHeader },
           });
-          if (!res.ok) {
-            throw new Error(`exchange: erasure pull failed with status ${res.status}`);
-          }
+          if (!res.ok) throw failed("erasure pull", res);
 
           const rows = (await res.json()) as readonly TombstoneRow[];
           if (rows.length === 0) break;

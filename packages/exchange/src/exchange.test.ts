@@ -5,6 +5,7 @@ import {
   createExchange,
   type ImportResult,
   PullInterruptedError,
+  RevokedError,
   type VersionVector,
 } from "./exchange.js";
 
@@ -986,5 +987,49 @@ describe("createExchange erasures", () => {
     const exchange = exchangeWith(engine, cursors, fetchMock);
 
     await expect(exchange.erase(["1"])).rejects.toThrow("status 401");
+  });
+
+  it("tells a withdrawn replica apart from a publish worth retrying", async () => {
+    const engine = fakeReplication([fakeOp("1", "a", 1)]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const exchange = exchangeWith(
+      engine,
+      cursors,
+      vi.fn().mockResolvedValue({ ok: false, status: 403 } as Response),
+    );
+
+    await expect(exchange.publish()).rejects.toThrow(RevokedError);
+  });
+
+  it("carries the withdrawal out of a pull, under the interruption that wraps it", async () => {
+    const engine = fakeReplication([]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const exchange = exchangeWith(
+      engine,
+      cursors,
+      vi.fn().mockResolvedValue({ ok: false, status: 403 } as Response),
+    );
+
+    const failure = await exchange.requestSince().catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(PullInterruptedError);
+    expect((failure as PullInterruptedError).cause).toBeInstanceOf(RevokedError);
+  });
+
+  it("leaves an unknown token a plain failure, since it is not a withdrawal", async () => {
+    const engine = fakeReplication([fakeOp("1", "a", 1)]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const exchange = exchangeWith(
+      engine,
+      cursors,
+      vi.fn().mockResolvedValue({ ok: false, status: 401 } as Response),
+    );
+
+    // A device cleared on a 401 would lose everything it had not sent the day
+    // the mediador's own database was replaced.
+    const failure = await exchange.publish().catch((e: unknown) => e);
+
+    expect(failure).not.toBeInstanceOf(RevokedError);
+    expect((failure as Error).message).toContain("status 401");
   });
 });
