@@ -256,7 +256,11 @@ function SessionDraftForm({
               </Accordion.Trigger>
             </Accordion.Header>
             <Accordion.Content className="px-4 pb-4">
-              <Photos value={draft.photos} onChange={(photos) => setDraft({ ...draft, photos })} />
+              <Photos
+                patientId={patientId}
+                value={draft.photos}
+                onChange={(photos) => setDraft({ ...draft, photos })}
+              />
             </Accordion.Content>
           </Accordion.Item>
         </Accordion.Root>

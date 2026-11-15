@@ -57,11 +57,16 @@ function aeadParams(nonce: Uint8Array<ArrayBuffer>, additionalData?: Uint8Array<
     : { name: AES_GCM, iv: nonce, additionalData };
 }
 
-export async function sealBytes(
+/**
+ * Nonce followed by ciphertext, as bytes. Public because a photograph is sealed
+ * under a patient's key and then stored and moved as it is: base64 would spend
+ * a third of a volume, and of a hospital's upload, on text nothing reads.
+ */
+export async function sealBlob(
   plaintext: Uint8Array<ArrayBuffer>,
   key: CryptoKey,
   additionalData?: Uint8Array<ArrayBuffer>,
-): Promise<string> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
   const ciphertext = new Uint8Array(
     await crypto.subtle.encrypt(aeadParams(nonce, additionalData), key, plaintext),
@@ -69,7 +74,27 @@ export async function sealBytes(
   const out = new Uint8Array(nonce.length + ciphertext.length);
   out.set(nonce, 0);
   out.set(ciphertext, nonce.length);
-  return toBase64(out);
+  return out;
+}
+
+export async function openBlob(
+  sealed: Uint8Array<ArrayBuffer>,
+  key: CryptoKey,
+  additionalData?: Uint8Array<ArrayBuffer>,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const nonce = sealed.slice(0, NONCE_BYTES);
+  const ciphertext = sealed.slice(NONCE_BYTES);
+  return new Uint8Array(
+    await crypto.subtle.decrypt(aeadParams(nonce, additionalData), key, ciphertext),
+  );
+}
+
+export async function sealBytes(
+  plaintext: Uint8Array<ArrayBuffer>,
+  key: CryptoKey,
+  additionalData?: Uint8Array<ArrayBuffer>,
+): Promise<string> {
+  return toBase64(await sealBlob(plaintext, key, additionalData));
 }
 
 /** A short secret, sealed under a key the recipient derives rather than receives. */
@@ -86,12 +111,7 @@ export async function openBytes(
   key: CryptoKey,
   additionalData?: Uint8Array<ArrayBuffer>,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const bytes = fromBase64(sealed);
-  const nonce = bytes.slice(0, NONCE_BYTES);
-  const ciphertext = bytes.slice(NONCE_BYTES);
-  return new Uint8Array(
-    await crypto.subtle.decrypt(aeadParams(nonce, additionalData), key, ciphertext),
-  );
+  return openBlob(fromBase64(sealed), key, additionalData);
 }
 
 // Chunked: spreading the whole array into String.fromCharCode blows the call stack past ~100k bytes.

@@ -1,6 +1,7 @@
 import type { PhotoPayload } from "@multi-class-crdt/schema-oncolight";
 import { useEffect, useState } from "react";
 import { getBlob, putBlob } from "../../../drafts/store.js";
+import { usePatientCrypto } from "../../../engine-context.js";
 import { preparePhoto } from "../../../photos/prepare.js";
 
 const MOMENT_LABELS: Record<PhotoPayload["moment"], string> = {
@@ -10,24 +11,56 @@ const MOMENT_LABELS: Record<PhotoPayload["moment"], string> = {
 
 const MOMENTS = Object.keys(MOMENT_LABELS) as PhotoPayload["moment"][];
 
+const CAPTURE_FAILED = "Não foi possível guardar a foto agora. Tente de novo.";
+
 const captureLabelClass =
   "flex h-11 cursor-pointer items-center justify-center rounded-xl border border-border text-sm font-medium text-text";
 
 // Photo capture via <input type="file" capture="environment">, one per moment; works offline, needs no camera permission.
 // The binary never enters a sync delta — putBlob stores it by content hash in drafts/store.ts, never src/storage/; only the hash goes into value.
 export function Photos({
+  patientId,
   value,
   onChange,
 }: {
+  patientId: string;
   value: readonly PhotoPayload[];
   onChange: (next: readonly PhotoPayload[]) => void;
 }) {
-  // Compressed before it is stored, never after: the hash names the bytes that
-  // are kept, and those are the ones every other device will be sent.
+  const crypto = usePatientCrypto();
+  const [error, setError] = useState<string>();
+
+  // Compressed, then sealed under this patient's key, and only then stored: the
+  // hash names the sealed bytes, so what sits here, what the mediador carries
+  // and what another device fetches are all the same thing.
   async function capture(moment: PhotoPayload["moment"], file: File) {
-    const { bytes, width, height } = await preparePhoto(file);
-    const contentHash = await putBlob(bytes);
-    onChange([...value, { moment, contentHash, width, height, capturedAt: Date.now() }]);
+    setError(undefined);
+    if (crypto === undefined) {
+      setError(CAPTURE_FAILED);
+      return;
+    }
+    try {
+      const prepared = await preparePhoto(file);
+      const sealed = await crypto.seal(
+        patientId,
+        new Uint8Array(await prepared.bytes.arrayBuffer()),
+      );
+      const contentHash = await putBlob(new Blob([sealed]));
+      onChange([
+        ...value,
+        {
+          moment,
+          contentHash,
+          width: prepared.width,
+          height: prepared.height,
+          capturedAt: Date.now(),
+        },
+      ]);
+    } catch {
+      // Sealing can only fail with no key for this patient, which the record
+      // always carries. Saying so beats storing one nobody else could open.
+      setError(CAPTURE_FAILED);
+    }
   }
 
   function remove(index: number) {
@@ -60,11 +93,17 @@ export function Photos({
         ))}
       </div>
 
+      {error !== undefined && (
+        <p role="alert" className="text-danger text-xs">
+          {error}
+        </p>
+      )}
+
       {value.length > 0 && (
         <ul className="grid grid-cols-3 gap-2">
           {value.map((photo, index) => (
             <li key={`${photo.contentHash}-${photo.capturedAt}`} className="space-y-1">
-              <PhotoThumbnail photo={photo} />
+              <PhotoThumbnail photo={photo} patientId={patientId} />
               <div className="flex items-center justify-between text-[11px] text-text-muted">
                 <span>{MOMENT_LABELS[photo.moment]}</span>
                 <button type="button" onClick={() => remove(index)} className="text-text-muted">
@@ -82,37 +121,51 @@ export function Photos({
 type ThumbnailState =
   | { readonly kind: "loading" }
   | { readonly kind: "missing" }
+  | { readonly kind: "unreadable" }
   | { readonly kind: "ready"; readonly url: string };
 
 /** Renders one stored photo by hash — the only local state here, since getBlob is async. Never reaches onChange. */
-function PhotoThumbnail({ photo }: { photo: PhotoPayload }) {
+function PhotoThumbnail({ photo, patientId }: { photo: PhotoPayload; patientId: string }) {
+  const crypto = usePatientCrypto();
   const [state, setState] = useState<ThumbnailState>({ kind: "loading" });
 
   useEffect(() => {
     let alive = true;
     let url: string | undefined;
     setState({ kind: "loading" });
-    getBlob(photo.contentHash).then((blob) => {
-      if (!alive) return;
-      if (!blob) {
-        setState({ kind: "missing" });
-        return;
-      }
-      url = URL.createObjectURL(blob);
-      setState({ kind: "ready", url });
-    });
+
+    async function show(): Promise<ThumbnailState> {
+      const sealed = await getBlob(photo.contentHash);
+      if (sealed === undefined) return { kind: "missing" };
+      if (crypto === undefined) return { kind: "unreadable" };
+      const bytes = await crypto.open(patientId, new Uint8Array(await sealed.arrayBuffer()));
+      // The type is restored here: what is stored carries none, being ciphertext.
+      url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+      return { kind: "ready", url };
+    }
+
+    show()
+      .catch((): ThumbnailState => ({ kind: "unreadable" }))
+      .then((next) => {
+        if (alive) {
+          setState(next);
+          return;
+        }
+        if (url) URL.revokeObjectURL(url);
+      });
+
     return () => {
       alive = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [photo.contentHash]);
+  }, [photo.contentHash, patientId, crypto]);
 
   if (state.kind === "missing") {
-    return (
-      <div className="flex aspect-square items-center justify-center rounded-lg border border-dashed border-border p-1 text-center text-[11px] text-text-muted">
-        Registrada em outro aparelho
-      </div>
-    );
+    return <Placeholder>Registrada em outro aparelho</Placeholder>;
+  }
+
+  if (state.kind === "unreadable") {
+    return <Placeholder>Não foi possível abrir</Placeholder>;
   }
 
   if (state.kind === "ready") {
@@ -126,4 +179,12 @@ function PhotoThumbnail({ photo }: { photo: PhotoPayload }) {
   }
 
   return <div className="aspect-square rounded-lg bg-surface-muted" aria-hidden />;
+}
+
+function Placeholder({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex aspect-square items-center justify-center rounded-lg border border-border border-dashed p-1 text-center text-[11px] text-text-muted">
+      {children}
+    </div>
+  );
 }

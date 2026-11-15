@@ -12,16 +12,18 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
 } from "react";
 import type { Vault } from "./auth/vault.js";
 import { thisReplicaId } from "./identity.js";
-import { commitWithKeys } from "./keys/workspace-keys.js";
+import { commitWithKeys, createPatientCrypto, type PatientCrypto } from "./keys/workspace-keys.js";
 import { dexieStore } from "./storage/dexie.js";
 import { guessDeviceName } from "./ui/device-name.js";
 
 const Ctx = createContext<Engine | undefined>(undefined);
+const CryptoCtx = createContext<PatientCrypto | undefined>(undefined);
 
 export function EngineProvider({ vault, children }: { vault: Vault; children: ReactNode }) {
   const [engine, setEngine] = useState<Engine>();
@@ -55,13 +57,45 @@ export function EngineProvider({ vault, children }: { vault: Vault; children: Re
     };
   }, [vault.actorId, vault.actorName, vault.workspaceKey]);
 
+  // Built once the engine exists, since the patient keys are read from its log.
+  const patientCrypto = useMemo(
+    () => (engine ? createPatientCrypto(engine.replication, vault.workspaceKey) : undefined),
+    [engine, vault.workspaceKey],
+  );
+  useEffect(() => patientCrypto?.dispose, [patientCrypto]);
+
   if (!engine) return <p className="p-6 text-text-muted">Abrindo registro...</p>;
-  return <Ctx.Provider value={engine}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={engine}>
+      <CryptoCtx.Provider value={patientCrypto}>{children}</CryptoCtx.Provider>
+    </Ctx.Provider>
+  );
 }
 
 /** Injects an already-ready engine. Test only: it does not mount storage. */
-export function EngineTestProvider({ engine, children }: { engine: Engine; children: ReactNode }) {
-  return <Ctx.Provider value={engine}>{children}</Ctx.Provider>;
+export function EngineTestProvider({
+  engine,
+  crypto,
+  children,
+}: {
+  engine: Engine;
+  /** Only a test that seals or opens a photograph needs to supply one. */
+  crypto?: PatientCrypto | undefined;
+  children: ReactNode;
+}) {
+  return (
+    <Ctx.Provider value={engine}>
+      <CryptoCtx.Provider value={crypto}>{children}</CryptoCtx.Provider>
+    </Ctx.Provider>
+  );
+}
+
+/**
+ * Undefined only where a test mounts without one. In the app it is always
+ * present, so a screen reports a missing one rather than working around it.
+ */
+export function usePatientCrypto(): PatientCrypto | undefined {
+  return useContext(CryptoCtx);
 }
 
 /** The `record` facet is the only one the UI ever sees. */

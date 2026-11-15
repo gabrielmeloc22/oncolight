@@ -4,7 +4,9 @@ import {
   seal as envelopeSeal,
   generateKey,
   type Keys,
+  openBlob,
   type Sealed,
+  sealBlob,
   unwrapKey,
   wrapKey,
 } from "@multi-class-crdt/envelope";
@@ -146,6 +148,56 @@ export function cryptoDeps(
       } catch {
         return { unreadable: true };
       }
+    },
+  };
+}
+
+/**
+ * A patient's own content key, applied to bytes rather than to operations.
+ * Photographs are sealed with it where they are taken, so what is stored and
+ * what crosses the wire are the same sealed bytes, and erasing the key leaves
+ * every copy of them unreadable.
+ */
+export type PatientCrypto = {
+  seal(patientId: string, bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>>;
+  open(patientId: string, sealed: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>>;
+  /** Drops the log subscription. */
+  dispose(): void;
+};
+
+export function createPatientCrypto(
+  replication: Engine["replication"],
+  workspaceKeyBase64: string,
+): PatientCrypto {
+  const workspace = importWorkspaceKey(workspaceKeyBase64);
+  // The same cache cryptoDeps keeps, for the same reason: a patient registered
+  // since the last read has a key the previous map never saw. Held as the
+  // in-flight promise so concurrent readers share one rebuild.
+  let cache: Promise<Keys> | undefined;
+  const unsubscribe = replication.subscribe(() => {
+    cache = undefined;
+  });
+
+  async function keyFor(patientId: string): Promise<CryptoKey> {
+    const ws = await workspace;
+    const building = cache ?? keyMapFrom(replication.export({}), ws);
+    cache = building;
+    // A failed rebuild must not stand as the answer for the rest of the session.
+    building.catch(() => {
+      if (cache === building) cache = undefined;
+    });
+    const key = (await building).content(patientId);
+    if (key === undefined) throw new Error(`no content key for patient "${patientId}"`);
+    return key;
+  }
+
+  return {
+    dispose: unsubscribe,
+    async seal(patientId, bytes) {
+      return sealBlob(bytes, await keyFor(patientId));
+    },
+    async open(patientId, sealed) {
+      return openBlob(sealed, await keyFor(patientId));
     },
   };
 }

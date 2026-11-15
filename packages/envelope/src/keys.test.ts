@@ -1,6 +1,15 @@
 import { pbkdf2Sync } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateKey, keyFromPhrase, openBytes, sealBytes, unwrapKey, wrapKey } from "./keys.js";
+import {
+  generateKey,
+  keyFromPhrase,
+  openBlob,
+  openBytes,
+  sealBlob,
+  sealBytes,
+  unwrapKey,
+  wrapKey,
+} from "./keys.js";
 
 // Fast, test-only cost — keyFromPhrase takes the real one as a parameter now, so the
 // production value (apps/replica/src/auth/vault.ts) never has to live in this package.
@@ -139,5 +148,74 @@ describe("under a browser's stricter AEAD rules", () => {
 
     expect(new TextDecoder().decode(await openBytes(sealed, key, aad))).toBe("corpo");
     await expect(openBytes(sealed, key)).rejects.toThrow();
+  });
+});
+
+describe("sealBlob / openBlob", () => {
+  /** A photograph's worth of bytes, which is what this pair exists for. */
+  function photograph(size = 300_000): Uint8Array<ArrayBuffer> {
+    const bytes = new Uint8Array(size);
+    crypto.getRandomValues(bytes.subarray(0, 65_536));
+    return bytes;
+  }
+
+  it("gives the bytes back under the same key", async () => {
+    const key = await generateKey();
+    const original = photograph(4096);
+
+    const opened = await openBlob(await sealBlob(original, key), key);
+
+    expect(opened).toEqual(original);
+  });
+
+  it("spends nothing on text, unlike the base64 pair beside it", async () => {
+    const key = await generateKey();
+    const original = photograph();
+
+    const sealed = await sealBlob(original, key);
+
+    // Nonce and tag only. The base64 form of the same bytes costs a third more,
+    // which on one volume of photographs is the difference that matters.
+    expect(sealed.byteLength).toBe(original.byteLength + 28);
+    expect((await sealBytes(original, key)).length).toBeGreaterThan(original.byteLength * 1.3);
+  });
+
+  it("refuses a photograph sealed under another patient's key", async () => {
+    const mine = await generateKey();
+    const theirs = await generateKey();
+
+    const sealed = await sealBlob(photograph(1024), mine);
+
+    await expect(openBlob(sealed, theirs)).rejects.toThrow();
+  });
+
+  it("refuses bytes that were altered in storage or in transit", async () => {
+    const key = await generateKey();
+    const sealed = await sealBlob(photograph(1024), key);
+    const tampered = new Uint8Array(sealed);
+    const last = tampered.length - 1;
+    tampered[last] = (tampered[last] ?? 0) ^ 0xff;
+
+    await expect(openBlob(tampered, key)).rejects.toThrow();
+  });
+
+  it("binds the name it is stored under, so one photograph cannot stand in for another", async () => {
+    const key = await generateKey();
+    const name = new TextEncoder().encode("a".repeat(64));
+    const other = new TextEncoder().encode("b".repeat(64));
+
+    const sealed = await sealBlob(photograph(1024), key, name);
+
+    await expect(openBlob(sealed, key, other)).rejects.toThrow();
+    await expect(openBlob(sealed, key, name)).resolves.toBeInstanceOf(Uint8Array);
+  });
+
+  it("still reads what the base64 pair sealed, since both share one layout", async () => {
+    const key = await generateKey();
+    const original = photograph(2048);
+
+    const opened = await openBytes(await sealBytes(original, key), key);
+
+    expect(opened).toEqual(original);
   });
 });
