@@ -54,6 +54,14 @@ function show(value: unknown, labels?: Record<string, string>): string | undefin
   return labels?.[raw] ?? raw;
 }
 
+/** Dates are stored ISO; the record and the printed document both read dd/mm/yyyy. */
+function showDate(value: unknown): string | undefined {
+  const iso = show(value);
+  if (iso === undefined) return undefined;
+  const [y, m, d] = iso.split("-");
+  return y && m && d ? `${d}/${m}/${y}` : iso;
+}
+
 function pairs(
   entries: readonly (readonly [string, string | undefined])[],
 ): readonly (readonly [string, string])[] {
@@ -143,7 +151,7 @@ export function groupSessionRecord(session: SessionDetail): readonly RecordedGro
         opId: session.header.opId,
         title: "Sessão",
         fields: pairs([
-          ["Data", show(header.date)],
+          ["Data", showDate(header.date)],
           ["Profissional", show(header.practitioner)],
         ]),
       },
@@ -188,8 +196,8 @@ export function groupSessionRecord(session: SessionDetail): readonly RecordedGro
           opId: session.exam.opId,
           title: "Exame hematológico",
           fields: pairs([
-            ["Data de base", show(exam.baselineDate)],
-            ["Data pós-quimioterapia", show(exam.postChemoDate)],
+            ["Data de base", showDate(exam.baselineDate)],
+            ["Data pós-quimioterapia", showDate(exam.postChemoDate)],
           ]),
         },
       ],

@@ -7,8 +7,9 @@ import {
   schemaOncoLight,
 } from "@multi-class-crdt/schema-oncolight";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EngineTestProvider } from "../../engine-context.js";
 import { PatientRecord } from "./PatientRecord.js";
 
@@ -16,11 +17,26 @@ type Engine = Awaited<ReturnType<typeof createEngine>>;
 
 // jsdom has no print; stubbed everywhere so opening the screen stays quiet.
 const print = vi.fn();
+const openTab = vi.fn();
 
 beforeEach(() => {
   print.mockClear();
+  openTab.mockClear();
   vi.stubGlobal("print", print);
+  vi.stubGlobal("open", openTab);
 });
+
+afterEach(() => {
+  Reflect.deleteProperty(window.navigator, "standalone");
+});
+
+/** An iPhone or iPad Home Screen app, the one place WebKit ignores print(). */
+function asIosHomeScreenApp() {
+  Object.defineProperty(window.navigator, "standalone", {
+    value: true,
+    configurable: true,
+  });
+}
 
 async function engineWith(fields: Record<string, string>): Promise<Engine> {
   const e = await createEngine({
@@ -123,13 +139,46 @@ describe("PatientRecord", () => {
     expect(screen.queryByText("Município de residência")).toBeNull();
   });
 
-  it("prints on open and names the file after the patient", async () => {
+  it("names the file after the patient, which is what the browser saves it as", async () => {
     const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA", recordNumber: "0001" });
 
     mount(e);
 
-    expect(print).toHaveBeenCalledTimes(1);
     expect(document.title).toBe("Prontuário - Ana Beatriz");
     expect(screen.getByText(/Prontuário 0001/)).toBeDefined();
+  });
+
+  it("prints from inside the tap, never on mount where the gesture is already gone", async () => {
+    const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA" });
+
+    mount(e);
+    expect(print).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: /Baixar PDF/ }));
+
+    expect(print).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands the document to the browser on iOS, where a Home Screen app ignores print", async () => {
+    asIosHomeScreenApp();
+    const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA" });
+
+    mount(e);
+    await userEvent.click(screen.getByRole("button", { name: /Baixar PDF/ }));
+
+    // Calling print() there fails silently, which would look like a dead button.
+    expect(print).not.toHaveBeenCalled();
+    expect(openTab).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/abre no navegador/)).toBeDefined();
+  });
+
+  it("does not repeat the session date as a field under its own heading", async () => {
+    const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA" });
+    await sessionOn(e, "2026-10-01");
+
+    mount(e);
+
+    expect(screen.getByText("Sessão de 01/10/2026")).toBeDefined();
+    expect(screen.queryByText("Data")).toBeNull();
   });
 });

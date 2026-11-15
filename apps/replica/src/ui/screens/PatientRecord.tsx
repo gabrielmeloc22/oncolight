@@ -1,14 +1,37 @@
 import { patientProfile, sessionDetail, sessionList } from "@multi-class-crdt/schema-oncolight";
 import { Printer } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useParams } from "react-router";
 import { useProjection } from "../../engine-context.js";
 import { PATIENT_FORM_FIELDS, PATIENT_FORM_SECTIONS } from "../patient-fields.js";
 import { ScreenHeader } from "../ScreenHeader.js";
-import { groupSessionRecord } from "./session-record-list.js";
+import {
+  groupSessionRecord,
+  type RecordedGroup,
+  type RecordedItem,
+} from "./session-record-list.js";
 
 const sectionHeading =
   "font-semibold text-[11px] text-text-faint uppercase tracking-wider border-b border-border-subtle pb-1";
+
+/**
+ * iOS-only: true inside a Home Screen app, where WebKit ignores print() outright.
+ * Chrome's installed app prints normally, so this stays narrow rather than keying
+ * off display-mode.
+ */
+function isIosHomeScreenApp(): boolean {
+  return (navigator as { standalone?: boolean }).standalone === true;
+}
+
+/** The export heads each session with its date, so its header group need not repeat it. */
+function fieldsOf(
+  group: RecordedGroup,
+  item: RecordedItem,
+): readonly (readonly [string, string])[] {
+  return group.heading === "Sessão"
+    ? item.fields.filter(([label]) => label !== "Data")
+    : item.fields;
+}
 
 function brDate(iso: string): string {
   const [y, m, d] = iso.split("-");
@@ -19,7 +42,6 @@ export function PatientRecord() {
   const { id = "" } = useParams();
   const patient = useProjection(patientProfile(id));
   const sessions = useProjection(sessionList(id));
-  const printed = useRef(false);
   const name = patient?.name;
 
   // The browser names the saved file after the document title.
@@ -32,12 +54,17 @@ export function PatientRecord() {
     };
   }, [name]);
 
-  // Opening this screen is the export; the header button is for a second try.
-  useEffect(() => {
-    if (name === undefined || printed.current || typeof window.print !== "function") return;
-    printed.current = true;
+  // An iOS Home Screen app ignores print() and reports nothing, so the document is
+  // handed to the browser instead. Either way this runs inside the tap: print()
+  // called from an effect has already lost the user gesture.
+  const handsOff = isIosHomeScreenApp();
+  function exportNow() {
+    if (handsOff) {
+      window.open(window.location.href, "_blank", "noopener");
+      return;
+    }
     window.print();
-  }, [name]);
+  }
 
   if (!patient) return <p className="p-6 text-text-muted">Paciente não encontrado.</p>;
 
@@ -48,20 +75,22 @@ export function PatientRecord() {
   return (
     <div>
       <div className="print:hidden">
-        <ScreenHeader
-          title="Prontuário"
-          subtitle={patient.name}
-          actions={
-            <button
-              type="button"
-              aria-label="Baixar em PDF"
-              onClick={() => window.print()}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
-            >
-              <Printer className="h-5 w-5 text-brand-700" aria-hidden />
-            </button>
-          }
-        />
+        <ScreenHeader title="Prontuário" subtitle={patient.name} />
+        <div className="px-5 pt-4">
+          <button
+            type="button"
+            onClick={exportNow}
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-[14px] bg-brand-500 font-medium text-sm text-white"
+          >
+            <Printer className="h-4 w-4" aria-hidden />
+            Baixar PDF
+          </button>
+          {handsOff && (
+            <p className="pt-2 text-text-muted text-xs leading-4">
+              O documento abre no navegador, onde o aparelho oferece a opção de salvar em PDF.
+            </p>
+          )}
+        </div>
       </div>
 
       <div className="space-y-6 px-5 py-6 text-text">
@@ -137,7 +166,7 @@ function PrintedSession({ session }: { session: { readonly id: string; readonly 
                 <p className="text-sm">{item.title}</p>
               )}
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1">
-                {item.fields.map(([label, value]) => (
+                {fieldsOf(group, item).map(([label, value]) => (
                   <div key={label}>
                     <dt className="text-text-muted text-xs">{label}</dt>
                     <dd className="pt-0.5 text-sm leading-5">{value}</dd>

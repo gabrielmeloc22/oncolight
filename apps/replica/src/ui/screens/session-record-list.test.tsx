@@ -115,7 +115,7 @@ describe("groupSessionRecord, the session's own header", () => {
     // One item, so the screen renders its fields directly and shows no row title.
     expect(group?.items).toHaveLength(1);
     expect(group?.items[0]?.title).not.toBe("2026-09-08");
-    expect(group?.items[0]?.fields).toContainEqual(["Data", "2026-09-08"]);
+    expect(group?.items[0]?.fields).toContainEqual(["Data", "08/09/2026"]);
   });
 });
 
@@ -183,5 +183,18 @@ describe("groupSessionRecord", () => {
       ?.items[0];
 
     expect(item?.fields).toContainEqual(["Tipo de aplicação", "aPDT"]);
+  });
+
+  it("reads the exam's dates the way a record is read, not the way they are stored", async () => {
+    const detail = await sessionOf((d) => ({
+      ...d,
+      header: { ...d.header, date: "2026-09-01" },
+      hematology: { ...d.hematology, baselineDate: "2026-08-20", postChemoDate: "2026-09-03" },
+    }));
+
+    const exam = groupSessionRecord(detail).find((g) => g.heading === "Exame hematológico");
+
+    expect(exam?.items[0]?.fields).toContainEqual(["Data de base", "20/08/2026"]);
+    expect(exam?.items[0]?.fields).toContainEqual(["Data pós-quimioterapia", "03/09/2026"]);
   });
 });
