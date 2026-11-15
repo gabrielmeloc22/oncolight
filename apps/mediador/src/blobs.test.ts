@@ -94,6 +94,18 @@ describe("openBlobs", () => {
     expect(await storedText(blobs, name)).toBe("sealed photograph");
   });
 
+  it("says what it holds without reading it", async () => {
+    const { name, bytes } = sealed("sealed photograph");
+    expect(await blobs.has(name)).toBe(false);
+
+    await blobs.put(name, bytes);
+
+    expect(await blobs.has(name)).toBe(true);
+    expect(await blobs.has("..segredo.txt")).toBe(false);
+    await blobs.remove(name);
+    expect(await blobs.has(name)).toBe(false);
+  });
+
   it("answers nothing for a photograph it was never given", async () => {
     const { name } = sealed("never uploaded");
 

@@ -604,6 +604,35 @@ export function sessionDetail(sessionId: string): Projection<SessionDetail | und
   return p;
 }
 
+let photoHashesProjection: Projection<readonly string[]> | undefined;
+
+/**
+ * Every photograph the record still names, whichever patient it belongs to and
+ * whichever device recorded it. The bytes are sealed where they are taken, so
+ * what carries them between devices needs the names and nothing else.
+ */
+export function photoHashes(): Projection<readonly string[]> {
+  if (photoHashesProjection) return photoHashesProjection;
+  photoHashesProjection = {
+    name: "photoHashes",
+    // No scope: carrying photographs is not about one patient at a time.
+    fold(ops) {
+      const retracted = retractedIds(ops);
+      const names = new Set<string>();
+      for (const op of ops) {
+        if (op.type !== "event" || op.entity.kind !== "photo") continue;
+        // A withdrawn photograph is not fetched, and not sent on behalf of a
+        // device that never had it.
+        if (retracted.has(op.id)) continue;
+        const name = (op.payload as { contentHash?: unknown }).contentHash;
+        if (typeof name === "string" && name !== "") names.add(name);
+      }
+      return [...names];
+    },
+  };
+  return photoHashesProjection;
+}
+
 export type AuditEntry = {
   readonly opId: OpId;
   readonly kind: string; // patient | session | assessment | ...

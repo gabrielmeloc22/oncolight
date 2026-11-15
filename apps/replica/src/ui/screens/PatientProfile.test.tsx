@@ -46,6 +46,7 @@ function syncState(erase: Erase): SyncState {
     unreadable: 0,
     syncing: false,
     lastError: null,
+    photos: null,
     syncNow: async () => {},
     erase,
   };

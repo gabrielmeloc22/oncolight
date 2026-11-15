@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /**
@@ -19,6 +19,8 @@ export type BlobStore = {
   /** Refuses bytes that do not hash to `name`, so a stored file never lies. */
   put(name: string, bytes: Uint8Array): Promise<{ stored: boolean }>;
   get(name: string): Promise<Uint8Array | undefined>;
+  /** Whether it is held, without reading it: asked of many names at once. */
+  has(name: string): Promise<boolean>;
   remove(name: string): Promise<{ removed: boolean }>;
 };
 
@@ -51,6 +53,17 @@ export function openBlobs(directory: string): BlobStore {
         throw reason;
       }
       return { stored: true };
+    },
+
+    async has(name) {
+      const path = pathFor(name);
+      if (path === undefined) return false;
+      try {
+        await access(path);
+        return true;
+      } catch {
+        return false;
+      }
     },
 
     async get(name) {

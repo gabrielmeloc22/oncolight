@@ -116,6 +116,7 @@ describe("Home", () => {
         unreadable: 0,
         syncing: false,
         lastError: null,
+        photos: null,
         syncNow: async () => {},
         erase: async () => ({ ok: true }),
         ...overrides,

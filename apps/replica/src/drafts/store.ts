@@ -49,6 +49,11 @@ export async function putBlob(bytes: Blob): Promise<string> {
   return hash;
 }
 
+/** Every blob this device holds, by hash alone: the bytes are never read. */
+export async function blobHashes(): Promise<ReadonlySet<string>> {
+  return new Set((await open().blobs.toCollection().primaryKeys()) as string[]);
+}
+
 export async function getBlob(hash: string): Promise<Blob | undefined> {
   const row = await open().blobs.get(hash);
   return row?.bytes;

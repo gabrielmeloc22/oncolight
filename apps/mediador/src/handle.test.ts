@@ -668,6 +668,40 @@ describe("handle", () => {
       expect((await fetchBlob(a, NAME)).status).toBe(404);
     });
 
+    it("names which photographs it is missing, so a device knows what to send", async () => {
+      const a = await registerReplica(db, "replica-a");
+      await store(a, NAME, PHOTO);
+      const absent = createHash("sha256").update("never uploaded").digest("hex");
+
+      const res = await handle(
+        new Request(`${BASE}/blobs/missing`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${a}` },
+          body: JSON.stringify({ names: [NAME, absent, absent] }),
+        }),
+        db,
+        blobs,
+      );
+
+      expect(res.status).toBe(200);
+      // Asked twice, answered once: the reply is a set to work through.
+      expect(await res.json()).toEqual({ missing: [absent] });
+    });
+
+    it("tells nobody what it is missing without a token", async () => {
+      const res = await handle(
+        new Request(`${BASE}/blobs/missing`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ names: [NAME] }),
+        }),
+        db,
+        blobs,
+      );
+
+      expect(res.status).toBe(401);
+    });
+
     it("removes the photographs an erasure names, not only the operations", async () => {
       const a = await registerReplica(db, "replica-a");
       await store(a, NAME, PHOTO);

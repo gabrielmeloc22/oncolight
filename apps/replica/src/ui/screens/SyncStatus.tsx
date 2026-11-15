@@ -30,6 +30,16 @@ function divergenceLabel(count: number): string {
     : `${count} divergências aguardando revisão humana.`;
 }
 
+/** `photos` is null until a cycle has run in this session, kept distinct from a
+ *  cycle that ran and found everything already here. */
+function photoLabel(photos: Extract<SyncState, { status: "ready" }>["photos"]): string {
+  if (photos === null) return "Ainda não verificado nesta sessão.";
+  if (photos.waiting === 0) return "Todas as fotos registradas já estão neste aparelho.";
+  return photos.waiting === 1
+    ? "1 foto ainda não chegou do aparelho que a registrou."
+    : `${photos.waiting} fotos ainda não chegaram dos aparelhos que as registraram.`;
+}
+
 /** Rows this device pulled but couldn't open, counted for as long as this screen
  *  lives. The count is not stored, so a reload clears it while the rows stay gone. */
 function unreadableLabel(count: number): string {
@@ -77,7 +87,8 @@ export function SyncStatus() {
 }
 
 function Ready({ state }: { readonly state: Extract<SyncState, { status: "ready" }> }) {
-  const { pendingToPublish, divergences, gaps, unreadable, syncing, lastError, syncNow } = state;
+  const { pendingToPublish, divergences, gaps, unreadable, syncing, lastError, photos, syncNow } =
+    state;
   const gapsEntries = Object.entries(gaps ?? {}).filter(([, count]) => count > 0);
   const actionableDivergences = divergences.filter(isActionableDivergence);
 
@@ -128,6 +139,11 @@ function Ready({ state }: { readonly state: Extract<SyncState, { status: "ready"
           <Link to="/sync/divergences" className="mt-2 inline-block text-sm text-brand-600">
             Revisar divergências
           </Link>
+        </section>
+
+        <section className="rounded-card border border-border bg-surface p-4">
+          <h2 className="mb-1 text-sm text-text-muted">Fotos</h2>
+          <p className="text-sm text-text">{photoLabel(photos)}</p>
         </section>
 
         <section className="rounded-card border border-border bg-surface p-4">

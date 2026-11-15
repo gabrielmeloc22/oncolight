@@ -70,7 +70,8 @@ export function Photos({
   return (
     <div className="space-y-4">
       <p className="text-xs text-text-muted">
-        As fotos ficam só neste aparelho. Elas não são enviadas para os outros.
+        As fotos vão para os outros aparelhos da equipe, fechadas com a chave do paciente. Nem o
+        servidor consegue abri-las.
       </p>
 
       <div className="grid grid-cols-2 gap-2">

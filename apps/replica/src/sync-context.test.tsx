@@ -1,4 +1,4 @@
-import { createEngine, memoryStore } from "@multi-class-crdt/engine";
+import { createEngine, event, memoryStore } from "@multi-class-crdt/engine";
 import { createPatient, registerActor, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -925,5 +925,71 @@ describe("sync-context erasure", () => {
     expect(e.replication.export({}).filter((op) => op.scope === "p1")).toEqual([]);
     // The version vector is untouched, so these are never asked for again.
     expect(e.replication.vv()["aparelho-1"]).toBe(scopeIds.length);
+  });
+});
+
+describe("sync-context photographs", () => {
+  beforeEach(async () => {
+    await deleteCursorDatabase();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("runs the photograph pass in the same cycle, and reports what it found", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    await e.record.commit([
+      event({ kind: "photo", id: "ph1" }, "p1", { session: "s1", contentHash: "a".repeat(64) }),
+    ]);
+
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string) =>
+        Promise.resolve(
+          String(url).includes("/blobs/missing")
+            ? new Response(JSON.stringify({ missing: ["a".repeat(64)] }), { status: 200 })
+            : new Response("[]", { status: 200 }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+
+    // Recorded here, held by the device that took it, not yet uploaded.
+    expect(result.current.photos).toEqual({ sent: 0, received: 0, waiting: 1 });
+  });
+
+  it("leaves the record's own sync alone when the photographs fail", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana Beatriz" }));
+    await e.record.commit([
+      event({ kind: "photo", id: "ph1" }, "p1", { session: "s1", contentHash: "b".repeat(64) }),
+    ]);
+
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string) =>
+        String(url).includes("/blobs")
+          ? Promise.reject(new TypeError("photos are heavier than the connection"))
+          : Promise.resolve(new Response("[]", { status: 200 })),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+    await settle(result);
+    if (result.current.status !== "ready") throw new Error("unreachable");
+
+    // A megabyte that would not go is not a failed sync: what was written down
+    // reached the mediador, and the screen must not say otherwise.
+    expect(result.current.lastError).toBeNull();
+    expect(result.current.photos).toBeNull();
   });
 });

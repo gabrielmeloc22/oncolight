@@ -20,9 +20,10 @@ import {
   useState,
 } from "react";
 import type { Vault } from "./auth/vault.js";
-import { useReplication } from "./engine-context.js";
+import { useRecord, useReplication } from "./engine-context.js";
 import { cryptoDeps } from "./keys/workspace-keys.js";
 import { mediadorBaseUrl } from "./mediador-url.js";
+import { createPhotoSync, type PhotoSyncResult } from "./photos/sync.js";
 import { dexieCursorStore } from "./storage/cursors.js";
 
 const SYNC_INTERVAL_MS = 5 * 60 * 1000;
@@ -39,6 +40,8 @@ export type SyncState =
       readonly unreadable: number;
       readonly syncing: boolean;
       readonly lastError: string | null;
+      /** The last photograph pass of this session; null until one has run. */
+      readonly photos: PhotoSyncResult | null;
       readonly syncNow: () => Promise<void>;
       /**
        * Erases operations everywhere: the mediador stops carrying them and
@@ -118,6 +121,7 @@ export function SyncProvider({
   readonly children: ReactNode;
 }) {
   const replication = useReplication();
+  const record = useRecord();
   const token = vault.mediadorToken;
 
   // Skips building the exchange without a token, to avoid a 401 loop.
@@ -135,8 +139,15 @@ export function SyncProvider({
       seal: crypto.seal,
       open: crypto.open,
     };
-    return { exchange: createExchange(deps), cursors, dispose: crypto.dispose };
-  }, [replication, token, vault.workspaceKey, vault.epoch, vault.mediadorUrl]);
+    const baseUrl = deps.baseUrl;
+    return {
+      exchange: createExchange(deps),
+      // Photographs move beside the log, on the same credentials, after it.
+      photos: createPhotoSync({ record, token, baseUrl }),
+      cursors,
+      dispose: crypto.dispose,
+    };
+  }, [replication, record, token, vault.workspaceKey, vault.epoch, vault.mediadorUrl]);
 
   useEffect(() => composed?.dispose, [composed]);
 
@@ -165,6 +176,7 @@ export function SyncProvider({
   // biome-ignore lint/correctness/useExhaustiveDependencies: logVersion invalidates the memo; not read directly.
   const divergences = useMemo(() => replication.divergences(), [replication, logVersion]);
 
+  const [photos, setPhotos] = useState<PhotoSyncResult | null>(null);
   const [gaps, setGaps] = useState<Readonly<Record<string, number>> | null>(null);
   const [unreadable, setUnreadable] = useState(0);
   const [syncing, setSyncing] = useState(false);
@@ -180,6 +192,7 @@ export function SyncProvider({
     setGaps(null);
     setLastError(null);
     setUnreadable(0);
+    setPhotos(null);
   }, [composed]);
 
   const syncNow = useCallback(async () => {
@@ -218,6 +231,16 @@ export function SyncProvider({
     } catch (err) {
       sawError = sawError ?? copyForFailure(err);
     }
+    // After the record, and never in its way: a photograph is worth a megabyte
+    // of a hospital connection, and what was written down is worth more.
+    let moved: PhotoSyncResult | undefined;
+    if (!revoked) {
+      try {
+        moved = await composed.photos.run();
+      } catch (err) {
+        console.error("sync-context: the photograph pass failed —", err);
+      }
+    }
     inFlight.current = false;
     const shouldRerun = rerunRequested.current;
     rerunRequested.current = false;
@@ -229,6 +252,7 @@ export function SyncProvider({
       return;
     }
     if (cursor) setLastPublishedVV(cursor.lastPublishedVV);
+    if (moved) setPhotos(moved);
     // Only set on a completed pull; collapsing to {} on failure would read as "checked".
     if (pulled) setGaps(pulled.gaps);
     // Accumulates — a skipped row can't be recovered by a later clean pull.
@@ -303,6 +327,7 @@ export function SyncProvider({
       unreadable,
       syncing,
       lastError,
+      photos,
       syncNow,
       erase,
     };
@@ -314,6 +339,7 @@ export function SyncProvider({
     unreadable,
     syncing,
     lastError,
+    photos,
     syncNow,
     erase,
   ]);

@@ -22,6 +22,7 @@ function ready(overrides: Partial<ReadyState> = {}): SyncState {
     unreadable: 0,
     syncing: false,
     lastError: null,
+    photos: null,
     syncNow: vi.fn().mockResolvedValue(undefined),
     erase: async () => ({ ok: true }),
     ...overrides,
@@ -337,5 +338,45 @@ describe("SyncStatus, wired to a real provider", () => {
     await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(callsAfterFirstSync));
 
     expect(screen.getByText("1 divergência aguardando revisão humana.")).toBeDefined();
+  });
+});
+
+describe("SyncStatus, photographs", () => {
+  it("says nothing has been checked before the first pass of this session", () => {
+    render(
+      <MemoryRouter>
+        <SyncTestProvider state={ready({ photos: null })}>
+          <SyncStatus />
+        </SyncTestProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("Ainda não verificado nesta sessão.")).toBeDefined();
+  });
+
+  it("names how many are still on the aparelho that took them", () => {
+    render(
+      <MemoryRouter>
+        <SyncTestProvider state={ready({ photos: { sent: 1, received: 0, waiting: 2 } })}>
+          <SyncStatus />
+        </SyncTestProvider>
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByText("2 fotos ainda não chegaram dos aparelhos que as registraram."),
+    ).toBeDefined();
+  });
+
+  it("says so plainly once every photograph is here", () => {
+    render(
+      <MemoryRouter>
+        <SyncTestProvider state={ready({ photos: { sent: 0, received: 3, waiting: 0 } })}>
+          <SyncStatus />
+        </SyncTestProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("Todas as fotos registradas já estão neste aparelho.")).toBeDefined();
   });
 });

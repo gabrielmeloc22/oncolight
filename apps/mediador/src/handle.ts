@@ -3,7 +3,7 @@ import type { BlobStore } from "./blobs.js";
 import type { Db } from "./db.js";
 
 /**
- * The mediador's eleven endpoints, over `Request`/`Response`; `node:http`
+ * The mediador's twelve endpoints, over `Request`/`Response`; `node:http`
  * adapts to it in server.ts. The payload is never parsed — dedup runs on
  * `opId` alone. Every response, including errors, carries CORS headers,
  * or a browser's fetch treats a 401/413 as a bare network failure.
@@ -236,6 +236,28 @@ async function handleErase(req: Request, db: Db, blobs: BlobStore): Promise<Resp
   return jsonResponse(200, { ...db.erase(body.value.opIds), blobsRemoved });
 }
 
+/**
+ * Which of these the mediador does not hold. A replica asks once a cycle and
+ * learns both what to send and what it is waiting on, rather than keeping its
+ * own idea of what the server has, which a restored volume would make a lie.
+ */
+async function handleMissingBlobs(req: Request, db: Db, blobs: BlobStore): Promise<Response> {
+  const caller = authenticate(req, db);
+  if (!caller.ok) return refuse(caller);
+
+  const body = await readJsonBody(req);
+  const names = (body.ok ? body.value : null) as { names?: unknown } | null;
+  if (!isStringArray(names?.names)) {
+    return jsonResponse(400, { error: "expected { names: string[] }" });
+  }
+
+  const missing: string[] = [];
+  for (const name of new Set(names.names)) {
+    if (!(await blobs.has(name))) missing.push(name);
+  }
+  return jsonResponse(200, { missing });
+}
+
 async function handleStoreBlob(
   req: Request,
   db: Db,
@@ -348,6 +370,11 @@ async function routeRequest(req: Request, db: Db, blobs: BlobStore, url: URL): P
 
   if (req.method === "GET" && url.pathname === "/erasures") {
     return handlePullErasures(req, db, url);
+  }
+
+  // Before the hash route below, which a plain word could never match anyway.
+  if (req.method === "POST" && url.pathname === "/blobs/missing") {
+    return handleMissingBlobs(req, db, blobs);
   }
 
   // A name that is not a hash falls through to 404 rather than reaching storage.

@@ -33,6 +33,7 @@ import {
   patientIdentities,
   patientList,
   patientProfile,
+  photoHashes,
   recentSessions,
   sessionDetail,
   sessionList,
@@ -1342,5 +1343,50 @@ describe("patientList and an absorbed record", () => {
     expect(a.record.select(duplicateCandidates).get()).toEqual([
       expect.objectContaining({ disputed: true }),
     ]);
+  });
+});
+
+describe("photoHashes", () => {
+  it("names every photograph in the record, whichever patient it belongs to", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit(createPatient("p2", { name: "Bento" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "photo", id: "ph1" }, "p1", { session: "s1", contentHash: "hash-a" }),
+      event({ kind: "session", id: "s2" }, "p2", { date: "2026-09-02" }),
+      event({ kind: "photo", id: "ph2" }, "p2", { session: "s2", contentHash: "hash-b" }),
+    ]);
+
+    expect([...e.record.select(photoHashes()).get()].sort()).toEqual(["hash-a", "hash-b"]);
+  });
+
+  it("drops a withdrawn photograph, which no device should still be fetching", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "photo", id: "ph1" }, "p1", { session: "s1", contentHash: "hash-a" }),
+    ]);
+    const recorded = e.replication.export({}).find((o) => o.entity.kind === "photo");
+    if (!recorded) throw new Error("expected the photo operation");
+
+    await e.record.commit([
+      amend(recorded.entity, "p1", recorded.id, { retracts: { reason: "Foto trocada." } }),
+    ]);
+
+    expect(e.record.select(photoHashes()).get()).toEqual([]);
+  });
+
+  it("names a photograph once, however many operations mention it", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Ana" }));
+    await e.record.commit([
+      event({ kind: "session", id: "s1" }, "p1", { date: "2026-09-01" }),
+      event({ kind: "photo", id: "ph1" }, "p1", { session: "s1", contentHash: "hash-a" }),
+      event({ kind: "photo", id: "ph2" }, "p1", { session: "s1", contentHash: "hash-a" }),
+    ]);
+
+    expect(e.record.select(photoHashes()).get()).toEqual(["hash-a"]);
   });
 });
