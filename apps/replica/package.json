@@ -15,6 +15,7 @@
     "@multi-class-crdt/schema-oncolight": "workspace:*",
     "@radix-ui/react-accordion": "^1.2.20",
     "dexie": "^4.0.0",
+    "jspdf": "^4.2.1",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.487.0",
     "qrcode": "^1.5.4",

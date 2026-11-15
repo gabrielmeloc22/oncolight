@@ -26,6 +26,14 @@ export default defineConfig({
   },
   // envDir points at the repo root so one .env configures both this app and the mediador; left default, VITE_MEDIADOR_URL would silently fall back to the dev server.
   envDir: repoRoot,
+  resolve: {
+    alias: Object.fromEntries(
+      ["html2canvas", "canvg", "dompurify"].map((optional) => [
+        optional,
+        fileURLToPath(new URL("./src/jspdf-unused.ts", import.meta.url)),
+      ]),
+    ),
+  },
   plugins: [
     react(),
     tailwindcss(),

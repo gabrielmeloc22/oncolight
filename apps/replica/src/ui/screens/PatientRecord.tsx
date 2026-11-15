@@ -1,50 +1,55 @@
 import { patientProfile, sessionDetail, sessionList } from "@multi-class-crdt/schema-oncolight";
-import { Printer } from "lucide-react";
-import { useEffect } from "react";
+import { Download, Share2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router";
-import { useProjection } from "../../engine-context.js";
-import { PATIENT_FORM_FIELDS, PATIENT_FORM_SECTIONS } from "../patient-fields.js";
+import { useProjection, useRecord } from "../../engine-context.js";
 import { ScreenHeader } from "../ScreenHeader.js";
-import {
-  groupSessionRecord,
-  type RecordedGroup,
-  type RecordedItem,
-} from "./session-record-list.js";
+import { patientRecordDocument, type RecordBlock } from "./patient-record-document.js";
 
-const sectionHeading =
-  "font-semibold text-[11px] text-text-faint uppercase tracking-wider border-b border-border-subtle pb-1";
+type Renderer = typeof import("./patient-record-pdf.js");
 
-/**
- * iOS-only: true inside a Home Screen app, where WebKit ignores print() outright.
- * Chrome's installed app prints normally, so this stays narrow rather than keying
- * off display-mode.
- */
-function isIosHomeScreenApp(): boolean {
-  return (navigator as { standalone?: boolean }).standalone === true;
+const FAILED = "Não deu para gerar o PDF agora. Tente de novo.";
+
+const HEADING_CLASS: readonly string[] = [
+  "font-semibold text-[11px] text-text-faint uppercase tracking-wider border-b border-border-subtle pb-1",
+  "font-medium text-sm",
+  "text-text-muted text-xs",
+  "text-sm",
+];
+
+/** A file can only be handed over through the share sheet, and not every device has one. */
+function canShareFile(): boolean {
+  const nav = navigator as Navigator & { canShare?: (data: ShareData) => boolean };
+  if (nav.canShare === undefined) return false;
+  return nav.canShare({ files: [new File([], "x.pdf", { type: "application/pdf" })] });
 }
 
-/** The export heads each session with its date, so its header group need not repeat it. */
-function fieldsOf(
-  group: RecordedGroup,
-  item: RecordedItem,
-): readonly (readonly [string, string])[] {
-  return group.heading === "Sessão"
-    ? item.fields.filter(([label]) => label !== "Data")
-    : item.fields;
+/** Dismissing the share sheet is a decision, not a failure to fall back from. */
+function dismissed(reason: unknown): boolean {
+  return reason instanceof Error && reason.name === "AbortError";
 }
 
-function brDate(iso: string): string {
-  const [y, m, d] = iso.split("-");
-  return y && m && d ? `${d}/${m}/${y}` : iso;
+function saveFile(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  // Released on the next turn: revoking during the click cancels the download.
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 export function PatientRecord() {
   const { id = "" } = useParams();
+  const record = useRecord();
   const patient = useProjection(patientProfile(id));
   const sessions = useProjection(sessionList(id));
+  const [renderer, setRenderer] = useState<Renderer>();
+  const [error, setError] = useState<string>();
+  const sharing = useRef(canShareFile());
   const name = patient?.name;
 
-  // The browser names the saved file after the document title.
+  // The browser names a downloaded page after the document title.
   useEffect(() => {
     if (name === undefined) return;
     const previous = document.title;
@@ -54,128 +59,120 @@ export function PatientRecord() {
     };
   }, [name]);
 
-  // An iOS Home Screen app ignores print() outright, and it cannot be handed to
-  // the browser either: the unlocked vault lives in memory, so any navigation that
-  // reloads the app drops it and lands on the login screen. Until the PDF is built
-  // in the app, that case says so instead of appearing to do something.
-  const noPrinting = isIosHomeScreenApp();
+  // Loaded on arrival rather than on the tap: Safari drops the user gesture
+  // across an await, and the share sheet only opens inside one.
+  useEffect(() => {
+    let alive = true;
+    void import("./patient-record-pdf.js").then((module) => {
+      if (alive) setRenderer(module);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const full = useMemo(() => {
+    if (!patient) return undefined;
+    // Read once, not subscribed per session: this screen is the record as it
+    // stands when it is opened, and the export has to be a single moment.
+    const recorded = sessions.flatMap((session) => {
+      const detail = record.select(sessionDetail(session.id)).get();
+      return detail === undefined ? [] : [{ date: session.date, detail }];
+    });
+    return patientRecordDocument(patient, recorded, new Date());
+  }, [patient, sessions, record]);
+
   function exportNow() {
-    window.print();
+    if (renderer === undefined || full === undefined) return;
+    setError(undefined);
+    try {
+      const blob = renderer.patientRecordPdf(full).output("blob");
+      const file = new File([blob], full.fileName, { type: "application/pdf" });
+      if (!sharing.current) {
+        saveFile(blob, full.fileName);
+        return;
+      }
+      // Reached with nothing awaited since the tap, or iOS refuses the sheet.
+      void navigator.share({ files: [file], title: full.subtitle }).catch((reason: unknown) => {
+        if (!dismissed(reason)) saveFile(blob, full.fileName);
+      });
+    } catch {
+      setError(FAILED);
+    }
   }
 
-  if (!patient) return <p className="p-6 text-text-muted">Paciente não encontrado.</p>;
-
-  // Oldest first: a record reads forward, where the profile lists the recent ones.
-  const ordered = [...sessions].sort((a, b) => a.date.localeCompare(b.date));
-  const recordNumber = String(patient.recordNumber ?? "");
+  if (!patient || !full) return <p className="p-6 text-text-muted">Paciente não encontrado.</p>;
 
   return (
     <div>
       <div className="print:hidden">
         <ScreenHeader title="Prontuário" subtitle={patient.name} />
         <div className="px-5 pt-4">
-          {noPrinting ? (
-            <p className="rounded-[14px] border border-border bg-surface-muted p-3 text-sm text-text-muted leading-5">
-              Neste aparelho ainda não é possível gerar o PDF pelo aplicativo instalado. O
-              prontuário completo está logo abaixo e pode ser lido aqui.
+          <button
+            type="button"
+            onClick={exportNow}
+            disabled={renderer === undefined}
+            className="flex h-12 w-full items-center justify-center gap-2 rounded-[14px] bg-brand-500 font-medium text-sm text-white disabled:opacity-60"
+          >
+            {sharing.current ? (
+              <Share2 className="h-4 w-4" aria-hidden />
+            ) : (
+              <Download className="h-4 w-4" aria-hidden />
+            )}
+            {renderer === undefined
+              ? "Preparando PDF..."
+              : sharing.current
+                ? "Compartilhar PDF"
+                : "Baixar PDF"}
+          </button>
+          {error !== undefined && (
+            <p role="alert" className="pt-2 text-danger text-sm">
+              {error}
             </p>
-          ) : (
-            <button
-              type="button"
-              onClick={exportNow}
-              className="flex h-12 w-full items-center justify-center gap-2 rounded-[14px] bg-brand-500 font-medium text-sm text-white"
-            >
-              <Printer className="h-4 w-4" aria-hidden />
-              Baixar PDF
-            </button>
           )}
         </div>
       </div>
 
       <div className="space-y-6 px-5 py-6 text-text">
         <header className="break-inside-avoid border-border-subtle border-b pb-4">
-          <h2 className="font-display font-medium text-xl leading-7">Prontuário de laserterapia</h2>
-          <p className="pt-1 text-sm text-text-body">
-            {patient.name}
-            {recordNumber !== "" && ` · Prontuário ${recordNumber}`}
-          </p>
-          <p className="text-sm text-text-muted">
-            Emitido em {new Date().toLocaleDateString("pt-BR")}
-          </p>
+          <h2 className="font-display font-medium text-xl leading-7">{full.title}</h2>
+          <p className="pt-1 text-sm text-text-body">{full.subtitle}</p>
+          <p className="text-sm text-text-muted">{full.issuedOn}</p>
         </header>
 
-        {PATIENT_FORM_SECTIONS.map((section) => {
-          // A blank field is an observation nobody made, so it is left out rather
-          // than printed as an empty line.
-          const filled = PATIENT_FORM_FIELDS.filter(
-            (f) => f.section === section && String(patient[f.field] ?? "").trim() !== "",
-          );
-          if (filled.length === 0) return null;
-          return (
-            <section key={section} className="break-inside-avoid">
-              <h3 className={sectionHeading}>{section}</h3>
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-3 pt-3">
-                {filled.map((f) => (
-                  <div key={f.field}>
-                    <dt className="text-text-muted text-xs">{f.label}</dt>
-                    <dd className="pt-0.5 text-sm leading-5">
-                      {f.type === "date"
-                        ? brDate(String(patient[f.field]))
-                        : String(patient[f.field])}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          );
-        })}
-
-        <section>
-          <h3 className={sectionHeading}>Sessões de laserterapia ({ordered.length})</h3>
-          {ordered.length === 0 ? (
-            <p className="pt-3 text-sm text-text-muted">Nenhuma sessão registrada.</p>
-          ) : (
-            ordered.map((session) => <PrintedSession key={session.id} session={session} />)
-          )}
-        </section>
+        {full.blocks.map((block, index) => (
+          <Block key={block.heading ?? index} block={block} depth={0} />
+        ))}
 
         <p className="border-border-subtle border-t pt-4 text-text-muted text-xs leading-5">
-          Documento com dados clínicos identificáveis. Guarde e compartilhe conforme as regras da
-          instituição.
+          {full.notice}
         </p>
       </div>
     </div>
   );
 }
 
-function PrintedSession({ session }: { session: { readonly id: string; readonly date: string } }) {
-  const detail = useProjection(sessionDetail(session.id));
-  if (!detail) return null;
+function Block({ block, depth }: { readonly block: RecordBlock; readonly depth: number }) {
+  const heading = HEADING_CLASS[Math.min(depth, HEADING_CLASS.length - 1)];
 
   return (
-    <article className="break-inside-avoid pt-5">
-      <h4 className="font-medium text-sm">Sessão de {brDate(session.date)}</h4>
-      {groupSessionRecord(detail).map((group) => (
-        <div key={group.heading} className="pt-3">
-          <p className="text-text-muted text-xs">{group.heading}</p>
-          {group.items.map((item) => (
-            <div key={item.opId} className="pt-1.5">
-              {/* A single-item group already carries the name in its heading. */}
-              {(group.items.length > 1 || item.title !== group.heading) && (
-                <p className="text-sm">{item.title}</p>
-              )}
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 pt-1">
-                {fieldsOf(group, item).map(([label, value]) => (
-                  <div key={label}>
-                    <dt className="text-text-muted text-xs">{label}</dt>
-                    <dd className="pt-0.5 text-sm leading-5">{value}</dd>
-                  </div>
-                ))}
-              </dl>
+    <section className={depth === 0 ? "break-inside-avoid" : "break-inside-avoid pt-3"}>
+      {block.heading !== undefined && <h3 className={heading}>{block.heading}</h3>}
+      {block.note !== undefined && <p className="pt-3 text-sm text-text-muted">{block.note}</p>}
+      {block.fields.length > 0 && (
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 pt-3">
+          {block.fields.map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-text-muted text-xs">{label}</dt>
+              <dd className="pt-0.5 text-sm leading-5">{value}</dd>
             </div>
           ))}
-        </div>
+        </dl>
+      )}
+      {/* Two applications can share a site, so the heading alone is not a key. */}
+      {block.blocks.map((nested, index) => (
+        <Block key={`${nested.heading ?? ""}-${index}`} block={nested} depth={depth + 1} />
       ))}
-    </article>
+    </section>
   );
 }

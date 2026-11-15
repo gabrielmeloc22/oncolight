@@ -15,27 +15,33 @@ import { PatientRecord } from "./PatientRecord.js";
 
 type Engine = Awaited<ReturnType<typeof createEngine>>;
 
-// jsdom has no print; stubbed everywhere so opening the screen stays quiet.
-const print = vi.fn();
-const openTab = vi.fn();
+const share = vi.fn<(data: ShareData) => Promise<void>>();
+/** What a download would have handed the browser, in place of jsdom's missing one. */
+const saved: { download: string; href: string }[] = [];
 
 beforeEach(() => {
-  print.mockClear();
-  openTab.mockClear();
-  vi.stubGlobal("print", print);
-  vi.stubGlobal("open", openTab);
+  share.mockReset();
+  share.mockResolvedValue(undefined);
+  saved.length = 0;
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:prontuario");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    saved.push({ download: this.download, href: this.href });
+  });
 });
 
 afterEach(() => {
-  Reflect.deleteProperty(window.navigator, "standalone");
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(window.navigator, "canShare");
+  Reflect.deleteProperty(window.navigator, "share");
 });
 
-/** An iPhone or iPad Home Screen app, the one place WebKit ignores print(). */
-function asIosHomeScreenApp() {
-  Object.defineProperty(window.navigator, "standalone", {
-    value: true,
-    configurable: true,
-  });
+/** A phone that can hand a file to another app, which is where a nurse sends it. */
+function withShareSheet() {
+  Object.defineProperty(window.navigator, "canShare", { value: () => true, configurable: true });
+  Object.defineProperty(window.navigator, "share", { value: share, configurable: true });
 }
 
 async function engineWith(fields: Record<string, string>): Promise<Engine> {
@@ -72,6 +78,11 @@ function mount(e: Engine) {
       </EngineTestProvider>
     </MemoryRouter>,
   );
+}
+
+/** The export button, once the generator behind it has finished loading. */
+function exportButton(): Promise<HTMLElement> {
+  return screen.findByRole("button", { name: /Compartilhar PDF|Baixar PDF/ });
 }
 
 describe("PatientRecord", () => {
@@ -139,7 +150,7 @@ describe("PatientRecord", () => {
     expect(screen.queryByText("Município de residência")).toBeNull();
   });
 
-  it("names the file after the patient, which is what the browser saves it as", async () => {
+  it("names the document after the patient, prontuário number included", async () => {
     const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA", recordNumber: "0001" });
 
     mount(e);
@@ -148,29 +159,56 @@ describe("PatientRecord", () => {
     expect(screen.getByText(/Prontuário 0001/)).toBeDefined();
   });
 
-  it("prints from inside the tap, never on mount where the gesture is already gone", async () => {
-    const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA" });
+  it("hands the record to the share sheet as a named PDF, inside the tap", async () => {
+    withShareSheet();
+    const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA", recordNumber: "0001" });
+    await sessionOn(e, "2026-10-01", true);
 
     mount(e);
-    expect(print).not.toHaveBeenCalled();
+    const button = await exportButton();
+    expect(share).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByRole("button", { name: /Baixar PDF/ }));
+    await userEvent.click(button);
 
-    expect(print).toHaveBeenCalledTimes(1);
+    const [shared] = share.mock.calls[0] ?? [];
+    const file = shared?.files?.[0];
+    expect(file?.name).toBe("Prontuário - Ana Beatriz - 0001.pdf");
+    expect(file?.type).toBe("application/pdf");
+    expect(file?.size).toBeGreaterThan(1000);
+    expect(saved).toEqual([]);
   });
 
-  it("says so on an iOS Home Screen app instead of offering an export that cannot run", async () => {
-    asIosHomeScreenApp();
+  it("saves the file where the device has no share sheet", async () => {
     const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA" });
 
     mount(e);
+    await userEvent.click(await exportButton());
 
-    // Opening a browser tab was worse than a dead button: the unlocked vault is in
-    // memory, so re-entering the app logged the nurse out mid-export.
-    expect(screen.queryByRole("button", { name: /Baixar PDF/ })).toBeNull();
-    expect(openTab).not.toHaveBeenCalled();
-    expect(screen.getByText(/ainda não é possível gerar o PDF/)).toBeDefined();
-    expect(screen.getByText("Prontuário de laserterapia")).toBeDefined();
+    expect(saved).toEqual([{ download: "Prontuário - Ana Beatriz.pdf", href: "blob:prontuario" }]);
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it("saves the file when the share sheet refuses, so the tap is never wasted", async () => {
+    withShareSheet();
+    share.mockRejectedValue(Object.assign(new Error("not allowed"), { name: "NotAllowedError" }));
+    const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA" });
+
+    mount(e);
+    await userEvent.click(await exportButton());
+
+    expect(saved.map((s) => s.download)).toEqual(["Prontuário - Ana Beatriz.pdf"]);
+  });
+
+  it("does nothing further when the nurse closes the share sheet", async () => {
+    withShareSheet();
+    share.mockRejectedValue(Object.assign(new Error("aborted"), { name: "AbortError" }));
+    const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA" });
+
+    mount(e);
+    await userEvent.click(await exportButton());
+
+    expect(saved).toEqual([]);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("does not repeat the session date as a field under its own heading", async () => {
