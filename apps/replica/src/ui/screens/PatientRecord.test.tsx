@@ -159,17 +159,18 @@ describe("PatientRecord", () => {
     expect(print).toHaveBeenCalledTimes(1);
   });
 
-  it("hands the document to the browser on iOS, where a Home Screen app ignores print", async () => {
+  it("says so on an iOS Home Screen app instead of offering an export that cannot run", async () => {
     asIosHomeScreenApp();
     const e = await engineWith({ name: "Ana Beatriz", diagnosis: "LLA" });
 
     mount(e);
-    await userEvent.click(screen.getByRole("button", { name: /Baixar PDF/ }));
 
-    // Calling print() there fails silently, which would look like a dead button.
-    expect(print).not.toHaveBeenCalled();
-    expect(openTab).toHaveBeenCalledTimes(1);
-    expect(screen.getByText(/abre no navegador/)).toBeDefined();
+    // Opening a browser tab was worse than a dead button: the unlocked vault is in
+    // memory, so re-entering the app logged the nurse out mid-export.
+    expect(screen.queryByRole("button", { name: /Baixar PDF/ })).toBeNull();
+    expect(openTab).not.toHaveBeenCalled();
+    expect(screen.getByText(/ainda não é possível gerar o PDF/)).toBeDefined();
+    expect(screen.getByText("Prontuário de laserterapia")).toBeDefined();
   });
 
   it("does not repeat the session date as a field under its own heading", async () => {

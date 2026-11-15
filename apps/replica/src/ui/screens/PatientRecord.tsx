@@ -54,15 +54,12 @@ export function PatientRecord() {
     };
   }, [name]);
 
-  // An iOS Home Screen app ignores print() and reports nothing, so the document is
-  // handed to the browser instead. Either way this runs inside the tap: print()
-  // called from an effect has already lost the user gesture.
-  const handsOff = isIosHomeScreenApp();
+  // An iOS Home Screen app ignores print() outright, and it cannot be handed to
+  // the browser either: the unlocked vault lives in memory, so any navigation that
+  // reloads the app drops it and lands on the login screen. Until the PDF is built
+  // in the app, that case says so instead of appearing to do something.
+  const noPrinting = isIosHomeScreenApp();
   function exportNow() {
-    if (handsOff) {
-      window.open(window.location.href, "_blank", "noopener");
-      return;
-    }
     window.print();
   }
 
@@ -77,18 +74,20 @@ export function PatientRecord() {
       <div className="print:hidden">
         <ScreenHeader title="Prontuário" subtitle={patient.name} />
         <div className="px-5 pt-4">
-          <button
-            type="button"
-            onClick={exportNow}
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-[14px] bg-brand-500 font-medium text-sm text-white"
-          >
-            <Printer className="h-4 w-4" aria-hidden />
-            Baixar PDF
-          </button>
-          {handsOff && (
-            <p className="pt-2 text-text-muted text-xs leading-4">
-              O documento abre no navegador, onde o aparelho oferece a opção de salvar em PDF.
+          {noPrinting ? (
+            <p className="rounded-[14px] border border-border bg-surface-muted p-3 text-sm text-text-muted leading-5">
+              Neste aparelho ainda não é possível gerar o PDF pelo aplicativo instalado. O
+              prontuário completo está logo abaixo e pode ser lido aqui.
             </p>
+          ) : (
+            <button
+              type="button"
+              onClick={exportNow}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-[14px] bg-brand-500 font-medium text-sm text-white"
+            >
+              <Printer className="h-4 w-4" aria-hidden />
+              Baixar PDF
+            </button>
           )}
         </div>
       </div>
