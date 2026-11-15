@@ -103,7 +103,7 @@ describe("handle", () => {
       const body = (await res.json()) as { token: string };
       expect(typeof body.token).toBe("string");
       expect(body.token.length).toBeGreaterThan(0);
-      expect(db.replicaForToken(hashOf(body.token))).toBe("replica-a");
+      expect(db.replicaForToken(hashOf(body.token))?.replicaId).toBe("replica-a");
     });
 
     it("refuses a second replica with 409 when no grant is presented", async () => {
@@ -123,7 +123,7 @@ describe("handle", () => {
 
       expect(res.status).toBe(201);
       const body = (await res.json()) as { token: string };
-      expect(db.replicaForToken(hashOf(body.token))).toBe("replica-b");
+      expect(db.replicaForToken(hashOf(body.token))?.replicaId).toBe("replica-b");
       expect(db.replicaCount()).toBe(2);
     });
   });
@@ -429,6 +429,110 @@ describe("handle", () => {
       const res = await handle(new Request(`${BASE}/health`), db);
 
       expect(res.status).toBe(200);
+    });
+  });
+
+  describe("revocation", () => {
+    function pull(token: string): Promise<Response> {
+      return handle(
+        new Request(`${BASE}/log?since=0`, { headers: { Authorization: `Bearer ${token}` } }),
+        db,
+      );
+    }
+
+    function revoke(token: string, replicaId: unknown): Promise<Response> {
+      return handle(
+        new Request(`${BASE}/revocations`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ replicaId }),
+        }),
+        db,
+      );
+    }
+
+    /** Two registered devices: the first admits the second with a grant. */
+    async function twoDevices(): Promise<{ a: string; b: string }> {
+      const a = await registerReplica(db, "replica-a");
+      const grant = await createAdmission(db, a);
+      const res = await joinReplica(db, "replica-b", grant);
+      const body = (await res.json()) as { token: string };
+      return { a, b: body.token };
+    }
+
+    it("answers a revoked device 403 revoked, and an unknown token 401", async () => {
+      const { a, b } = await twoDevices();
+
+      expect((await revoke(a, "replica-b")).status).toBe(200);
+
+      const revoked = await pull(b);
+      expect(revoked.status).toBe(403);
+      expect(await revoked.json()).toEqual({ error: "revoked" });
+
+      // The two must not look alike: a wipe on a plain 401 would also fire the
+      // day this mediador's database is replaced, taking unsynced work with it.
+      const unknown = await pull("jamais-emitido");
+      expect(unknown.status).toBe(401);
+      expect(await unknown.json()).toEqual({ error: "unauthorized" });
+    });
+
+    it("stops a revoked device publishing as well as reading", async () => {
+      const { a, b } = await twoDevices();
+      await revoke(a, "replica-b");
+
+      const res = await handle(
+        new Request(`${BASE}/log`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${b}` },
+          body: JSON.stringify([{ opId: "op-1", payload: "selado" }]),
+        }),
+        db,
+      );
+
+      expect(res.status).toBe(403);
+      expect(db.since(0, 10)).toEqual([]);
+    });
+
+    it("refuses a device revoking itself, which would leave nobody able to revoke", async () => {
+      const { a } = await twoDevices();
+
+      const res = await revoke(a, "replica-a");
+
+      expect(res.status).toBe(409);
+      expect(db.replicaForToken(hashOf(a))).toEqual({ replicaId: "replica-a", revoked: false });
+    });
+
+    it("needs a replicaId to revoke", async () => {
+      const { a } = await twoDevices();
+
+      expect((await revoke(a, undefined)).status).toBe(400);
+      expect((await revoke(a, "")).status).toBe(400);
+    });
+
+    it("lists the devices for an authorized caller and nobody else", async () => {
+      const { a } = await twoDevices();
+      await revoke(a, "replica-b");
+
+      const res = await handle(
+        new Request(`${BASE}/replicas`, { headers: { Authorization: `Bearer ${a}` } }),
+        db,
+      );
+      const listed = (await res.json()) as { replicaId: string; revokedAt?: number }[];
+
+      expect(res.status).toBe(200);
+      expect(listed.map((r) => r.replicaId)).toEqual(["replica-a", "replica-b"]);
+      expect(listed[1]?.revokedAt).toBeGreaterThan(0);
+      // No token, no device list: it names every device in the workspace.
+      expect((await handle(new Request(`${BASE}/replicas`), db)).status).toBe(401);
+    });
+
+    it("carries CORS headers on a refusal, or a browser reads it as a network failure", async () => {
+      const { a, b } = await twoDevices();
+      await revoke(a, "replica-b");
+
+      const res = await pull(b);
+
+      expect(res.headers.get("Access-Control-Allow-Origin")).toBeTruthy();
     });
   });
 });

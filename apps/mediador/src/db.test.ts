@@ -29,6 +29,31 @@ describe("openDb", () => {
       raw.close();
     });
 
+    it("adds revoked_at to a database written before revocation existed", () => {
+      // The deployed mediador's file is exactly this: created by a build whose
+      // CREATE TABLE had no revoked_at, which IF NOT EXISTS then leaves alone.
+      const dir = mkdtempSync(join(tmpdir(), "oncolight-mediador-"));
+      dirs.push(dir);
+      const dbPath = join(dir, "oncolight.db");
+
+      const before = new Database(dbPath);
+      before.exec(`
+        CREATE TABLE replicas(
+          replica_id TEXT PRIMARY KEY,
+          token_hash TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+      `);
+      before.prepare("INSERT INTO replicas VALUES (?, ?, ?)").run("replica-a", "hash-a", 1);
+      before.close();
+
+      const db = openDb(dbPath);
+
+      expect(db.replicaForToken("hash-a")).toEqual({ replicaId: "replica-a", revoked: false });
+      expect(db.revokeReplica("replica-a").ok).toBe(true);
+      expect(db.replicaForToken("hash-a")?.revoked).toBe(true);
+    });
+
     it("still has the log, the replicas and the grants after a reopen", async () => {
       // Every other test runs on ":memory:", where a table that never reaches disk
       // behaves identically. Only a reopen can tell a durable table from a temporary one.
@@ -44,7 +69,10 @@ describe("openDb", () => {
       const reopened = openDb(dbPath);
 
       expect(reopened.since(0, 10)).toEqual([{ mark: 1, payload: "carga-1" }]);
-      expect(reopened.replicaForToken("hash-a")).toBe("replica-a");
+      expect(reopened.replicaForToken("hash-a")).toEqual({
+        replicaId: "replica-a",
+        revoked: false,
+      });
       expect(reopened.redeemGrant("grant-hash", Date.now()).ok).toBe(true);
     });
 
@@ -255,7 +283,7 @@ describe("openDb", () => {
 
       db.registerReplica("replica-a", "hash-a");
 
-      expect(db.replicaForToken("hash-a")).toBe("replica-a");
+      expect(db.replicaForToken("hash-a")).toEqual({ replicaId: "replica-a", revoked: false });
     });
 
     it("returns undefined for a token hash that was never registered", () => {
@@ -264,6 +292,64 @@ describe("openDb", () => {
       db.registerReplica("replica-a", "hash-a");
 
       expect(db.replicaForToken("unknown-hash")).toBeUndefined();
+    });
+  });
+
+  describe("revokeReplica", () => {
+    it("reports a revoked token as revoked, not as one it has never seen", () => {
+      const db = openDb(":memory:", { allowReopen: true });
+      db.registerReplica("replica-a", "hash-a");
+      db.registerReplica("replica-b", "hash-b");
+
+      expect(db.revokeReplica("replica-b").ok).toBe(true);
+
+      // The distinction is the whole point: unknown means "retry later", revoked
+      // means "erase what you hold".
+      expect(db.replicaForToken("hash-b")).toEqual({ replicaId: "replica-b", revoked: true });
+      expect(db.replicaForToken("hash-a")).toEqual({ replicaId: "replica-a", revoked: false });
+    });
+
+    it("keeps the row, so revoking the last device does not reopen free registration", () => {
+      const db = openDb(":memory:");
+      db.registerReplica("replica-a", "hash-a");
+
+      db.revokeReplica("replica-a");
+
+      expect(db.replicaCount()).toBe(1);
+      expect(db.registerReplica("replica-z", "hash-z").ok).toBe(false);
+    });
+
+    it("refuses to re-register a revoked id rather than throwing on its row", () => {
+      const db = openDb(":memory:", { allowReopen: true });
+      db.registerReplica("replica-a", "hash-a");
+      db.revokeReplica("replica-a");
+
+      // allowReopen lifts the count limit, so only the surviving row can refuse this.
+      expect(db.registerReplica("replica-a", "hash-novo").ok).toBe(false);
+      expect(db.replicaForToken("hash-novo")).toBeUndefined();
+    });
+
+    it("reports nothing done on a second revocation, so the moment is not moved", () => {
+      const db = openDb(":memory:");
+      db.registerReplica("replica-a", "hash-a");
+
+      expect(db.revokeReplica("replica-a").ok).toBe(true);
+      expect(db.revokeReplica("replica-a").ok).toBe(false);
+      expect(db.revokeReplica("nunca-existiu").ok).toBe(false);
+    });
+
+    it("lists every replica with when it registered and whether it was revoked", () => {
+      const db = openDb(":memory:", { allowReopen: true });
+      db.registerReplica("replica-a", "hash-a");
+      db.registerReplica("replica-b", "hash-b");
+      db.revokeReplica("replica-b");
+
+      const listed = db.listReplicas();
+
+      expect(listed.map((r) => r.replicaId)).toEqual(["replica-a", "replica-b"]);
+      expect(listed[0]?.revokedAt).toBeUndefined();
+      expect(listed[1]?.revokedAt).toBeGreaterThan(0);
+      expect(listed[0]?.createdAt).toBeGreaterThan(0);
     });
   });
 

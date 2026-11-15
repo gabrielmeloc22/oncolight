@@ -13,7 +13,9 @@ export type Db = {
   erasedSince(mark: number, limit: number): { mark: number; opId: string }[];
   registerReplica(replicaId: string, tokenHash: string, admittedByGrant?: boolean): { ok: boolean };
   replicaCount(): number;
-  replicaForToken(tokenHash: string): string | undefined;
+  replicaForToken(tokenHash: string): { replicaId: string; revoked: boolean } | undefined;
+  listReplicas(): { replicaId: string; createdAt: number; revokedAt: number | undefined }[];
+  revokeReplica(replicaId: string): { ok: boolean };
   createGrant(grantHash: string, expiresAt: number): void;
   redeemGrant(grantHash: string, now: number): { ok: boolean };
 };
@@ -46,7 +48,8 @@ export function openDb(path: string, options: OpenDbOptions = {}): Db {
     CREATE TABLE IF NOT EXISTS replicas(
       replica_id TEXT PRIMARY KEY,
       token_hash TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      revoked_at INTEGER
     );
     CREATE TABLE IF NOT EXISTS admissions(
       grant_hash TEXT PRIMARY KEY,
@@ -55,6 +58,15 @@ export function openDb(path: string, options: OpenDbOptions = {}): Db {
       used_at INTEGER
     );
   `);
+
+  // A database created before revocation existed has the table without this
+  // column, and CREATE TABLE IF NOT EXISTS above leaves it alone.
+  const replicaColumns = (db.pragma("table_info(replicas)") as { name: string }[]).map(
+    (c) => c.name,
+  );
+  if (!replicaColumns.includes("revoked_at")) {
+    db.exec("ALTER TABLE replicas ADD COLUMN revoked_at INTEGER");
+  }
 
   // Erasing deletes the log row, so ON CONFLICT(op_id) alone would let a
   // re-push resurrect it. The tombstone check rides inside the one statement
@@ -86,7 +98,18 @@ export function openDb(path: string, options: OpenDbOptions = {}): Db {
     "INSERT INTO replicas (replica_id, token_hash, created_at) VALUES (?, ?, ?)",
   );
   const selectReplicaCount = db.prepare("SELECT COUNT(*) AS count FROM replicas");
-  const selectReplicaByToken = db.prepare("SELECT replica_id FROM replicas WHERE token_hash = ?");
+  const selectReplicaByToken = db.prepare(
+    "SELECT replica_id, revoked_at FROM replicas WHERE token_hash = ?",
+  );
+  const selectReplicaById = db.prepare("SELECT replica_id FROM replicas WHERE replica_id = ?");
+  const selectReplicas = db.prepare(
+    "SELECT replica_id, created_at, revoked_at FROM replicas ORDER BY created_at ASC",
+  );
+  // Guarded on revoked_at IS NULL, so revoking twice reports nothing done rather
+  // than moving the recorded moment.
+  const revokeReplicaStmt = db.prepare(
+    "UPDATE replicas SET revoked_at = ? WHERE replica_id = ? AND revoked_at IS NULL",
+  );
   const insertGrant = db.prepare(
     "INSERT INTO admissions (grant_hash, created_at, expires_at) VALUES (?, ?, ?)",
   );
@@ -134,15 +157,42 @@ export function openDb(path: string, options: OpenDbOptions = {}): Db {
       // better-sqlite3 is synchronous, so this check and the insert below
       // can't race.
       if (!allowReopen && !admittedByGrant && replicaCount() > 0) return { ok: false };
+      // A revoked replica keeps its row, so re-registering the same id would hit
+      // the primary key and throw where a refusal is the honest answer. It also
+      // means revocation cannot be undone by registering again under that id.
+      if (selectReplicaById.get(replicaId) !== undefined) return { ok: false };
       insertReplica.run(replicaId, tokenHash, Date.now());
       return { ok: true };
     },
 
     replicaCount,
 
+    // Revoked is reported rather than hidden: the caller answers a revoked token
+    // differently from one it has never seen, which is what lets a revoked device
+    // know to erase itself instead of treating it as a passing auth failure.
     replicaForToken(tokenHash) {
-      const row = selectReplicaByToken.get(tokenHash) as { replica_id: string } | undefined;
-      return row?.replica_id;
+      const row = selectReplicaByToken.get(tokenHash) as
+        | { replica_id: string; revoked_at: number | null }
+        | undefined;
+      if (!row) return undefined;
+      return { replicaId: row.replica_id, revoked: row.revoked_at !== null };
+    },
+
+    listReplicas() {
+      const rows = selectReplicas.all() as {
+        replica_id: string;
+        created_at: number;
+        revoked_at: number | null;
+      }[];
+      return rows.map((r) => ({
+        replicaId: r.replica_id,
+        createdAt: r.created_at,
+        revokedAt: r.revoked_at ?? undefined,
+      }));
+    },
+
+    revokeReplica(replicaId) {
+      return { ok: revokeReplicaStmt.run(Date.now(), replicaId).changes > 0 };
     },
 
     createGrant(grantHash, expiresAt) {

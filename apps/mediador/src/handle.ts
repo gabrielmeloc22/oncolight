@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Db } from "./db.js";
 
 /**
- * The mediador's seven endpoints, over `Request`/`Response`; `node:http`
+ * The mediador's nine endpoints, over `Request`/`Response`; `node:http`
  * adapts to it in server.ts. The payload is never parsed — dedup runs on
  * `opId` alone. Every response, including errors, carries CORS headers,
  * or a browser's fetch treats a 401/413 as a bare network failure.
@@ -46,11 +46,29 @@ function bearerToken(req: Request): string | undefined {
   return match?.[1];
 }
 
+/**
+ * A refused caller carries which refusal it is. A revoked device has to be able to
+ * tell that its access was withdrawn from a token the mediador simply does not
+ * know, because only the first means "erase what you hold".
+ */
+type Caller =
+  | { readonly ok: true; readonly replicaId: string }
+  | { readonly ok: false; readonly revoked: boolean };
+
 /** The raw token is never stored; only its hash is looked up. */
-function authenticate(req: Request, db: Db): string | undefined {
+function authenticate(req: Request, db: Db): Caller {
   const token = bearerToken(req);
-  if (!token) return undefined;
-  return db.replicaForToken(hashToken(token));
+  if (!token) return { ok: false, revoked: false };
+  const found = db.replicaForToken(hashToken(token));
+  if (!found) return { ok: false, revoked: false };
+  if (found.revoked) return { ok: false, revoked: true };
+  return { ok: true, replicaId: found.replicaId };
+}
+
+function refuse(caller: { readonly revoked: boolean }): Response {
+  return caller.revoked
+    ? jsonResponse(403, { error: "revoked" })
+    : jsonResponse(401, { error: "unauthorized" });
 }
 
 async function readJsonBody(req: Request): Promise<{ ok: true; value: unknown } | { ok: false }> {
@@ -96,8 +114,8 @@ async function handleRegisterReplica(req: Request, db: Db): Promise<Response> {
 }
 
 async function handleCreateAdmission(req: Request, db: Db): Promise<Response> {
-  const replicaId = authenticate(req, db);
-  if (!replicaId) return jsonResponse(401, { error: "unauthorized" });
+  const caller = authenticate(req, db);
+  if (!caller.ok) return refuse(caller);
 
   // Only the hash is stored; the plaintext grant is handed back once, now.
   const grant = randomBytes(32).toString("hex");
@@ -120,8 +138,8 @@ function isPublishItem(value: unknown): value is PublishItem {
 }
 
 async function handlePublish(req: Request, db: Db): Promise<Response> {
-  const replicaId = authenticate(req, db);
-  if (!replicaId) return jsonResponse(401, { error: "unauthorized" });
+  const caller = authenticate(req, db);
+  if (!caller.ok) return refuse(caller);
 
   const body = await readJsonBody(req);
   if (!body.ok || !Array.isArray(body.value) || !body.value.every(isPublishItem)) {
@@ -137,13 +155,39 @@ async function handlePublish(req: Request, db: Db): Promise<Response> {
 }
 
 function handlePull(req: Request, db: Db, url: URL): Response {
-  const replicaId = authenticate(req, db);
-  if (!replicaId) return jsonResponse(401, { error: "unauthorized" });
+  const caller = authenticate(req, db);
+  if (!caller.ok) return refuse(caller);
 
   const requested = Number(url.searchParams.get("since") ?? "0");
   const mark = Number.isFinite(requested) ? requested : 0;
 
   return jsonResponse(200, db.since(mark, PULL_LIMIT));
+}
+
+function handleListReplicas(req: Request, db: Db): Response {
+  const caller = authenticate(req, db);
+  if (!caller.ok) return refuse(caller);
+
+  return jsonResponse(200, db.listReplicas());
+}
+
+async function handleRevoke(req: Request, db: Db): Promise<Response> {
+  const caller = authenticate(req, db);
+  if (!caller.ok) return refuse(caller);
+
+  const body = await readJsonBody(req);
+  const replicaId = (body.ok ? body.value : null) as { replicaId?: unknown } | null;
+  if (typeof replicaId?.replicaId !== "string" || replicaId.replicaId.length === 0) {
+    return jsonResponse(400, { error: "replicaId is required" });
+  }
+
+  // Revoking yourself would leave nobody able to revoke anyone, and the device
+  // asking is the one device guaranteed to still be reachable.
+  if (replicaId.replicaId === caller.replicaId) {
+    return jsonResponse(409, { error: "a device cannot revoke itself" });
+  }
+
+  return jsonResponse(200, db.revokeReplica(replicaId.replicaId));
 }
 
 type EraseRequest = { readonly opIds: readonly string[] };
@@ -154,8 +198,8 @@ function isEraseRequest(value: unknown): value is EraseRequest {
 }
 
 async function handleErase(req: Request, db: Db): Promise<Response> {
-  const replicaId = authenticate(req, db);
-  if (!replicaId) return jsonResponse(401, { error: "unauthorized" });
+  const caller = authenticate(req, db);
+  if (!caller.ok) return refuse(caller);
 
   const body = await readJsonBody(req);
   if (!body.ok || !isEraseRequest(body.value)) {
@@ -168,8 +212,8 @@ async function handleErase(req: Request, db: Db): Promise<Response> {
 }
 
 function handlePullErasures(req: Request, db: Db, url: URL): Response {
-  const replicaId = authenticate(req, db);
-  if (!replicaId) return jsonResponse(401, { error: "unauthorized" });
+  const caller = authenticate(req, db);
+  if (!caller.ok) return refuse(caller);
 
   const requested = Number(url.searchParams.get("since") ?? "0");
   const mark = Number.isFinite(requested) ? requested : 0;
@@ -214,6 +258,14 @@ async function routeRequest(req: Request, db: Db, url: URL): Promise<Response> {
 
   if (req.method === "GET" && url.pathname === "/log") {
     return handlePull(req, db, url);
+  }
+
+  if (req.method === "GET" && url.pathname === "/replicas") {
+    return handleListReplicas(req, db);
+  }
+
+  if (req.method === "POST" && url.pathname === "/revocations") {
+    return handleRevoke(req, db);
   }
 
   if (req.method === "POST" && url.pathname === "/erasures") {
