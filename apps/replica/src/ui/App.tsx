@@ -10,6 +10,7 @@ import { Article } from "./screens/Article.js";
 import { Attachments } from "./screens/Attachments.js";
 import { AuditEntry } from "./screens/AuditEntry.js";
 import { Changelog } from "./screens/Changelog.js";
+import { Devices } from "./screens/Devices.js";
 import { DevSeed } from "./screens/DevSeed.js";
 import { DivergenceReview } from "./screens/DivergenceReview.js";
 import { Education } from "./screens/Education.js";
@@ -57,6 +58,7 @@ export function App() {
               <Route path="attachments" element={<Attachments />} />
               <Route path="sync" element={<SyncStatus />} />
               <Route path="sync/divergences" element={<DivergenceReview />} />
+              <Route path="devices" element={<Devices vault={vault} />} />
               <Route path="devices/add" element={<AddDevice vault={vault} />} />
               <Route
                 path="recuperar"

@@ -310,6 +310,35 @@ export function actorNames(): Projection<ReadonlyMap<string, string>> {
   return actorNamesProjection;
 }
 
+export type Revocation = { readonly at: number; readonly reason: string };
+
+let revokedDevicesProjection: Projection<ReadonlyMap<string, Revocation>> | undefined;
+
+/**
+ * Replica id to the revocation standing against it. The mediador is what enforces
+ * a revocation; this is the log's own record of it, so every device can show which
+ * ones lost access without being online to ask.
+ */
+export function revokedDevices(): Projection<ReadonlyMap<string, Revocation>> {
+  if (revokedDevicesProjection) return revokedDevicesProjection;
+  revokedDevicesProjection = {
+    name: "revokedDevices",
+    scope: WORKSPACE,
+    fold(ops) {
+      const out = new Map<string, Revocation>();
+      for (const op of eventsOf(ops, "revocation", WORKSPACE)) {
+        const reason = typeof op.payload.reason === "string" ? op.payload.reason : "";
+        // The first record is the revocation; a later one cannot un-revoke, and
+        // taking the earliest keeps every replica on the same answer.
+        const standing = out.get(op.entity.id);
+        if (!standing || op.at < standing.at) out.set(op.entity.id, { at: op.at, reason });
+      }
+      return out;
+    },
+  };
+  return revokedDevicesProjection;
+}
+
 let deviceNamesProjection: Projection<ReadonlyMap<string, string>> | undefined;
 
 /** Replica id to the name its owner gave it, for screens that must not show a raw id. */

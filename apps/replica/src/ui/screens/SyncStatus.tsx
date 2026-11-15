@@ -140,9 +140,14 @@ function Ready({ state }: { readonly state: Extract<SyncState, { status: "ready"
           <p className="text-sm text-text">
             Admita outro aparelho mostrando um código e dizendo uma frase em voz alta.
           </p>
-          <Link to="/devices/add" className="mt-2 inline-block text-sm text-brand-600">
-            Adicionar aparelho
-          </Link>
+          <div className="mt-2 flex gap-4">
+            <Link to="/devices" className="text-sm text-brand-600">
+              Ver aparelhos
+            </Link>
+            <Link to="/devices/add" className="text-sm text-brand-600">
+              Adicionar aparelho
+            </Link>
+          </div>
         </section>
       </div>
     </>

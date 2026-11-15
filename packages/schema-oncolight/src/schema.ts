@@ -51,6 +51,9 @@ export const schemaOncoLight: Schema = {
     // The record that a patient's operations were erased administratively. Lives
     // in the workspace scope, so it outlives what it names.
     erasure: { fields: {} },
+    // The record that a device's access was withdrawn. Workspace scope, like an
+    // erasure: it has to stay readable by every other device afterwards.
+    revocation: { fields: {} },
     actor: { fields: { name: A, email: A, role: A } },
     device: { fields: { name: A } },
   },

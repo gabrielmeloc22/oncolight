@@ -82,6 +82,14 @@ export function registerActor(actorId: string, name: string): OpDraft[] {
   return [attribute({ kind: "actor", id: actorId }, WORKSPACE, "name", name)];
 }
 
+// Reserved scope, like an erasure: the decision is about a device rather than a
+// patient, and every other device has to be able to read it once this one is gone.
+export function recordRevocation(replicaId: string, reason: string): OpDraft[] {
+  const trimmed = reason.trim();
+  if (trimmed === "") return [];
+  return [event({ kind: "revocation", id: replicaId }, WORKSPACE, { reason: trimmed })];
+}
+
 // Named in the workspace scope like an actor: a device's own name is useless to
 // the audit trail unless every other device can read it too.
 export function registerDevice(replicaId: string, name: string): OpDraft[] {
