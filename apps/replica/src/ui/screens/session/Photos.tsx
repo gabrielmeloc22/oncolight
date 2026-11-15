@@ -1,6 +1,7 @@
-import { type Answered, type PhotoPayload, UNANSWERED } from "@multi-class-crdt/schema-oncolight";
+import type { PhotoPayload } from "@multi-class-crdt/schema-oncolight";
 import { useEffect, useState } from "react";
 import { getBlob, putBlob } from "../../../drafts/store.js";
+import { preparePhoto } from "../../../photos/prepare.js";
 
 const MOMENT_LABELS: Record<PhotoPayload["moment"], string> = {
   antes: "Antes",
@@ -21,9 +22,11 @@ export function Photos({
   value: readonly PhotoPayload[];
   onChange: (next: readonly PhotoPayload[]) => void;
 }) {
+  // Compressed before it is stored, never after: the hash names the bytes that
+  // are kept, and those are the ones every other device will be sent.
   async function capture(moment: PhotoPayload["moment"], file: File) {
-    const contentHash = await putBlob(file);
-    const { width, height } = await dimensionsOf(file);
+    const { bytes, width, height } = await preparePhoto(file);
+    const contentHash = await putBlob(bytes);
     onChange([...value, { moment, contentHash, width, height, capturedAt: Date.now() }]);
   }
 
@@ -74,22 +77,6 @@ export function Photos({
       )}
     </div>
   );
-}
-
-// jsdom has no image decoder, and real images can fail to decode too — capture must never throw on this.
-// UNANSWERED, not 0, when dimensions can't be measured: 0 would claim a real zero measurement.
-async function dimensionsOf(
-  file: Blob,
-): Promise<{ width: Answered<number>; height: Answered<number> }> {
-  if (typeof createImageBitmap !== "function") return { width: UNANSWERED, height: UNANSWERED };
-  try {
-    const bitmap = await createImageBitmap(file);
-    const { width, height } = bitmap;
-    bitmap.close();
-    return { width, height };
-  } catch {
-    return { width: UNANSWERED, height: UNANSWERED };
-  }
 }
 
 type ThumbnailState =
