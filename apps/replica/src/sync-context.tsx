@@ -20,6 +20,7 @@ import {
   useState,
 } from "react";
 import type { Vault } from "./auth/vault.js";
+import { deleteBlobs } from "./drafts/store.js";
 import { useRecord, useReplication } from "./engine-context.js";
 import { cryptoDeps } from "./keys/workspace-keys.js";
 import { mediadorBaseUrl } from "./mediador-url.js";
@@ -265,11 +266,20 @@ export function SyncProvider({
   const erase = useCallback(
     async (opIds: readonly OpId[]): Promise<EraseOutcome> => {
       if (!composed) return { ok: false, error: NOT_REGISTERED_ERASURE_COPY };
+      // The photographs these operations named. A sealed blob tells the
+      // mediador nothing about what named it, so the device that knows says so.
+      const erasing = new Set<string>(opIds);
+      const blobNames = replication
+        .export({})
+        .filter((op) => op.type === "event" && erasing.has(op.id) && op.entity.kind === "photo")
+        .map((op) => ("payload" in op ? op.payload : {}) as { contentHash?: unknown })
+        .map((payload) => payload.contentHash)
+        .filter((name): name is string => typeof name === "string" && name !== "");
       try {
         // The mediador goes first: it is what keeps these operations from
         // reaching another device at all. Dropping them here before it agreed
         // would leave them replicating from everywhere else.
-        await composed.exchange.erase(opIds);
+        await composed.exchange.erase(opIds, blobNames);
       } catch (err) {
         if (isRevocation(err)) onRevoked();
         return { ok: false, error: copyForFailure(err) };
@@ -277,6 +287,9 @@ export function SyncProvider({
       // The tombstone drain would reach these anyway on a later sync; doing it
       // now is what makes the screen reflect the erasure immediately.
       await replication.remove(opIds);
+      // Last, and never before the mediador agreed: these bytes exist nowhere
+      // else once this device drops them.
+      await deleteBlobs(blobNames);
       return { ok: true };
     },
     [composed, replication, onRevoked],

@@ -977,7 +977,34 @@ describe("createExchange erasures", () => {
     expect(url).toBe("https://mediador.local/erasures");
     expect(init.method).toBe("POST");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer tok");
-    expect(JSON.parse(init.body as string)).toEqual({ opIds: ["1", "2"] });
+    expect(JSON.parse(init.body as string)).toEqual({ opIds: ["1", "2"], blobNames: [] });
+  });
+
+  it("names the photographs an erasure takes with it", async () => {
+    const engine = fakeReplication([]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const fetchMock = vi.fn().mockResolvedValue(okResponse({ erased: 1 }));
+    const exchange = exchangeWith(engine, cursors, fetchMock);
+
+    await exchange.erase(["1"], ["a".repeat(64)]);
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      opIds: ["1"],
+      blobNames: ["a".repeat(64)],
+    });
+  });
+
+  it("names no photograph when an erasure took none", async () => {
+    const engine = fakeReplication([]);
+    const cursors = memoryCursors({ lastPublishedVV: {}, lastMark: 0 });
+    const fetchMock = vi.fn().mockResolvedValue(okResponse({ erased: 1 }));
+    const exchange = exchangeWith(engine, cursors, fetchMock);
+
+    await exchange.erase(["1"]);
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({ opIds: ["1"], blobNames: [] });
   });
 
   it("reports a refused erasure rather than claiming it happened", async () => {

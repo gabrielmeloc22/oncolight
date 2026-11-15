@@ -3,6 +3,7 @@ import { createPatient, registerActor, schemaOncoLight } from "@multi-class-crdt
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Vault } from "./auth/vault.js";
+import { getBlob, putBlob } from "./drafts/store.js";
 import { EngineTestProvider } from "./engine-context.js";
 import { commitWithKeys, cryptoDeps } from "./keys/workspace-keys.js";
 import { deleteCursorDatabase, dexieCursorStore } from "./storage/cursors.js";
@@ -847,7 +848,7 @@ describe("sync-context erasure", () => {
     const outcome = await act(async () => ready.erase(scopeIds));
 
     expect(outcome).toEqual({ ok: true });
-    expect(erasureBodies).toEqual([{ opIds: scopeIds }]);
+    expect(erasureBodies).toEqual([{ opIds: scopeIds, blobNames: [] }]);
     expect(e.replication.export({}).filter((op) => op.scope === "p1")).toEqual([]);
   });
 
@@ -897,6 +898,33 @@ describe("sync-context erasure", () => {
 
     expect(outcome.ok).toBe(false);
     expect(onRevoked).toHaveBeenCalled();
+  });
+
+  it("takes the patient's photographs with the erasure, here and at the mediador", async () => {
+    const e = await engine();
+    await e.record.commit(createPatient("p1", { name: "Teste" }));
+    const contentHash = await putBlob(new Blob([new TextEncoder().encode("sealed photograph")]));
+    await e.record.commit([
+      event({ kind: "photo", id: "ph1" }, "p1", { session: "s1", contentHash }),
+    ]);
+    const scopeIds = e.replication
+      .export({})
+      .filter((op) => op.scope === "p1")
+      .map((op) => op.id);
+    const { erasureBodies } = stubWithErasure();
+    const { result } = renderHook(() => useSyncState(), {
+      wrapper: withProviders(e, readyState(VAULT)),
+    });
+    await settle(result);
+    const ready = result.current;
+    if (ready.status !== "ready") throw new Error("unreachable");
+
+    const outcome = await act(async () => ready.erase(scopeIds));
+
+    expect(outcome).toEqual({ ok: true });
+    expect(erasureBodies[0]).toMatchObject({ blobNames: [contentHash] });
+    // Nothing of the photograph is left on this device either.
+    expect(await getBlob(contentHash)).toBeUndefined();
   });
 
   it("deletes what a tombstone the mediador already holds names, on an ordinary sync", async () => {

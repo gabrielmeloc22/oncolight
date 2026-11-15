@@ -59,6 +59,12 @@ export async function getBlob(hash: string): Promise<Blob | undefined> {
   return row?.bytes;
 }
 
+/** Drops photographs whose operations are gone, so the bytes do not outlive the record. */
+export async function deleteBlobs(hashes: readonly string[]): Promise<void> {
+  if (hashes.length === 0) return;
+  await open().blobs.bulkDelete([...hashes]);
+}
+
 // fake-indexeddb's store is process-global, so tests must clear both tables between runs.
 export async function clearDrafts(): Promise<void> {
   const db = open();

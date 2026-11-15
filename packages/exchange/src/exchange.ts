@@ -134,7 +134,7 @@ function advancePublished(vv: VersionVector, sent: readonly Op[]): VersionVector
 export function createExchange(deps: ExchangeDeps): {
   publish(): Promise<{ published: number }>;
   requestSince(): Promise<PullResult>;
-  erase(opIds: readonly string[]): Promise<{ erased: number }>;
+  erase(opIds: readonly string[], blobNames?: readonly string[]): Promise<{ erased: number }>;
 } {
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const authHeader = { Authorization: `Bearer ${deps.token}` };
@@ -172,14 +172,17 @@ export function createExchange(deps: ExchangeDeps): {
 
     /**
      * Asks the mediador to stop carrying these operations and to refuse them if
-     * they are ever pushed again. The caller drops its own copies; every other
-     * device drops theirs on its next `requestSince()`.
+     * they are ever pushed again, and to delete the photographs they named. The
+     * caller drops its own copies; every other device drops theirs on its next
+     * `requestSince()`.
      */
-    async erase(opIds) {
+    async erase(opIds, blobNames = []) {
       const res = await fetchFn(`${deps.baseUrl}/erasures`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeader },
-        body: JSON.stringify({ opIds }),
+        // The names travel with the ids: a sealed blob tells the mediador
+        // nothing about which operation named it, so the caller must.
+        body: JSON.stringify({ opIds, blobNames }),
       });
       if (!res.ok) throw failed("erasure", res);
       return (await res.json()) as { erased: number };
