@@ -43,7 +43,7 @@ const ADULT_SEES_LABEL: Record<string, string> = {
 };
 
 const TECHNIQUE_LABEL: Record<string, string> = {
-  continuo: "Contínuo",
+  continuo: "Pontual",
   varredura: "Varredura",
 };
 

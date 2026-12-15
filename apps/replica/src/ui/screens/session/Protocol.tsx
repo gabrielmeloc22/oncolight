@@ -118,7 +118,7 @@ export function Protocol({
               <legend className="mb-2 text-sm text-text">Técnica</legend>
               <div className="grid grid-cols-2 gap-2">
                 <ToggleButton
-                  label="Contínuo"
+                  label="Pontual"
                   selected={application.technique === "continuo"}
                   onClick={() => updateApplication(index, { technique: "continuo" })}
                 />

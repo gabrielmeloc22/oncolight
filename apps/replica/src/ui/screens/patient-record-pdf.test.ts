@@ -100,7 +100,7 @@ describe("patientRecordPdf", () => {
         fieldsBlock("Bochecha D", [
           ["Número de pontos", "4"],
           ["Dose (J)", "3"],
-          ["Técnica", "Contínuo"],
+          ["Técnica", "Pontual"],
           ["Tipo de aplicação", "Vermelho (660 nm)"],
         ]),
       ],
