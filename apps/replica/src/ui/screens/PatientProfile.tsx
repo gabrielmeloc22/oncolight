@@ -33,15 +33,11 @@ const STATUS_LABELS: Record<string, string> = {
   unresolved: "Situação não reconhecida",
 };
 
-/**
- * States exactly what erasure reaches and what it does not. Every clause here is
- * a claim the system can keep: nothing about a device that keeps a copy and lies.
- */
+const ERASURE_LEAD = "Apagar é definitivo. Para corrigir um erro, edite o registro.";
+
+/** "Conforme cada um se conectar" is the whole promise: no device is told to forget until it asks. */
 const ERASURE_NOTICE =
-  "Apagar não é corrigir. O registro deixa de ser enviado, e nenhum aparelho novo vai recebê-lo. " +
-  "Os aparelhos que já têm esse registro apagam a parte deles na próxima vez que se " +
-  "conectarem — um aparelho que nunca mais se conectar continua com o que já tinha. " +
-  "As fotos tiradas neste aparelho ficam guardadas nele e não são apagadas por aqui. " +
+  "O registro sai deste aparelho e dos outros conforme cada um se conectar. " +
   "Fica registrado quem apagou, quando e por quê.";
 
 const ABSORBED_NOTICE =
@@ -326,6 +322,7 @@ export function PatientProfile() {
           <h2 className="mb-3 text-sm text-text-muted">Apagar o cadastro</h2>
           {confirmingErasure ? (
             <div className="rounded-xl border border-danger-border bg-danger-soft p-3">
+              <p className="mb-2 text-sm">{ERASURE_LEAD}</p>
               <p className="mb-3 text-sm">{ERASURE_NOTICE}</p>
               <label htmlFor="erasure-reason" className="mb-1 block text-sm text-text-muted">
                 Motivo do apagamento

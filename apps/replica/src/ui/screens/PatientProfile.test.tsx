@@ -348,15 +348,17 @@ describe("PatientProfile erasure", () => {
     return e;
   }
 
-  it("says what erasure reaches and what it does not, before anything is apagado", async () => {
+  it("says what erasure reaches, before anything is apagado", async () => {
     await openErasure(async () => ({ ok: true }));
 
-    const notice = screen.getByText(/Apagar não é corrigir/);
-    expect(notice.textContent).toContain("nenhum aparelho novo vai recebê-lo");
-    expect(notice.textContent).toContain("na próxima vez que se conectarem");
-    // The honest limit: a device that never comes back keeps what it has.
-    expect(notice.textContent).toContain("nunca mais se conectar continua com o que já tinha");
-    expect(notice.textContent).toContain("fotos tiradas neste aparelho ficam guardadas nele");
+    const notice = screen.getByText(/Apagar é definitivo/).parentElement;
+    expect(notice?.textContent).toContain("Para corrigir um erro, edite o registro");
+    expect(notice?.textContent).toContain(
+      "sai deste aparelho e dos outros conforme cada um se conectar",
+    );
+    expect(notice?.textContent).toContain("quem apagou, quando e por quê");
+    // Erasure now takes the photographs with it, so the notice must not say they stay here.
+    expect(notice?.textContent).not.toContain("fotos");
   });
 
   it("requires a reason before it will erase", async () => {
