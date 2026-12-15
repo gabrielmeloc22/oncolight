@@ -18,12 +18,6 @@ export async function importWorkspaceKey(base64: string): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", raw, "AES-GCM", true, ["encrypt", "decrypt"]);
 }
 
-/** Reverse of importWorkspaceKey — a joining device unwraps a key from the admission code and needs it back in vault storage format. */
-export async function exportWorkspaceKey(key: CryptoKey): Promise<string> {
-  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key));
-  return btoa(String.fromCharCode(...raw));
-}
-
 /** Scope-to-key map, built from the log in one pass. Memory only. */
 export async function keyMapFrom(ops: readonly Op[], workspace: CryptoKey): Promise<Keys> {
   const content = new Map<string, CryptoKey>();

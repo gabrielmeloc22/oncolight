@@ -7,13 +7,7 @@ import {
   updatePatient,
 } from "@multi-class-crdt/schema-oncolight";
 import { describe, expect, it } from "vitest";
-import {
-  commitWithKeys,
-  cryptoDeps,
-  exportWorkspaceKey,
-  importWorkspaceKey,
-  keyMapFrom,
-} from "./workspace-keys.js";
+import { commitWithKeys, cryptoDeps, importWorkspaceKey, keyMapFrom } from "./workspace-keys.js";
 
 const WORKSPACE_KEY = btoa("w".repeat(32));
 
@@ -79,20 +73,6 @@ describe("keyMapFrom", () => {
     expect(opened).toEqual({ ok: true, op: clinicalOp });
 
     expect(localStorage.length).toBe(0);
-  });
-});
-
-describe("exportWorkspaceKey", () => {
-  it("round-trips the exact raw bytes a joining device unwraps", async () => {
-    const workspace = await importWorkspaceKey(WORKSPACE_KEY);
-
-    expect(await exportWorkspaceKey(workspace)).toBe(WORKSPACE_KEY);
-  });
-
-  it("is not a constant: a different key exports differently", async () => {
-    const other = await importWorkspaceKey(btoa("z".repeat(32)));
-
-    expect(await exportWorkspaceKey(other)).not.toBe(WORKSPACE_KEY);
   });
 });
 

@@ -61,13 +61,9 @@ describe("AddDevice", () => {
     );
   });
 
-  it("shows a six-word phrase and a QR code once the grant arrives", async () => {
+  it("shows a QR code and how long it lasts, once the grant arrives", async () => {
     stubGrant();
     mount(testVault());
-
-    const phraseSection = await screen.findByRole("heading", { name: "Frase de admissão" });
-    const phraseText = phraseSection.nextElementSibling?.textContent ?? "";
-    expect(phraseText.trim().split(" ")).toHaveLength(6);
 
     const svg = await decodedQrSvg();
     expect(svg).toContain("<svg");
@@ -123,20 +119,23 @@ describe("AddDevice", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("tells the person the phrase travels by voice, never by screen", async () => {
+  it("says the code is shown in person, because reading it is joining the team", async () => {
     stubGrant();
     mount(testVault());
 
     await screen.findByAltText("Código QR de admissão");
 
-    expect(screen.getByText(/diga esta frase em voz alta/i)).toBeDefined();
-    expect(screen.getByText(/nunca deve ser digitada a partir desta tela/i)).toBeDefined();
+    expect(screen.getByText(/pessoalmente/i)).toBeDefined();
+    expect(screen.getByText(/quem ler o código entra na equipe/i)).toBeDefined();
+    expect(screen.getByText(/não envie esta tela por mensagem/i)).toBeDefined();
   });
 
-  it("never leaks the workspace key into the rendered code", async () => {
-    // The rendered SVG is module coordinates, not text — spying on the encoder's actual input is what proves it.
+  it("encodes the key and the grant together: the code is the whole credential", async () => {
+    // The rendered SVG is module coordinates, not text — spying on the encoder's actual input is
+    // what shows what the code carries. Both halves travel in it, which is the cost of dropping
+    // the spoken phrase and the reason the screen above says to hand it over face to face.
     const encodeSpy = vi.spyOn(QRCode, "toString");
-    stubGrant();
+    stubGrant("grant-que-vai-no-codigo");
     const vault = testVault();
     mount(vault);
 
@@ -144,7 +143,8 @@ describe("AddDevice", () => {
 
     expect(encodeSpy).toHaveBeenCalledTimes(1);
     const encodedText = encodeSpy.mock.calls[0]?.[0] as string;
-    expect(encodedText).not.toContain(vault.workspaceKey);
+    expect(encodedText).toContain(vault.workspaceKey);
+    expect(encodedText).toContain("grant-que-vai-no-codigo");
     encodeSpy.mockRestore();
   });
 });

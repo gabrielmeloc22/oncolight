@@ -1,5 +1,4 @@
 import { createEngine, newOpId } from "@multi-class-crdt/engine";
-import { keyFromPhrase, openText, unwrapKey } from "@multi-class-crdt/envelope";
 import { createExchange } from "@multi-class-crdt/exchange";
 import { actorNames, registerActor, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
 import { useEffect, useRef, useState } from "react";
@@ -11,9 +10,9 @@ import {
   type Vault,
 } from "../../auth/vault.js";
 import { thisReplicaId } from "../../identity.js";
-import type { AdmissionPayload } from "../../keys/phrase.js";
+import { type AdmissionPayload, parseAdmission } from "../../keys/admission.js";
 import { startQrScan } from "../../keys/qr-scan.js";
-import { cryptoDeps, exportWorkspaceKey } from "../../keys/workspace-keys.js";
+import { cryptoDeps } from "../../keys/workspace-keys.js";
 import { dexieCursorStore } from "../../storage/cursors.js";
 import { dexieStore } from "../../storage/dexie.js";
 import { PasswordField } from "../PasswordField.js";
@@ -29,9 +28,6 @@ const SCAN_INSTRUCTION =
 const NOT_AN_INVITATION =
   "Este código não é um código de admissão do OncoLight. Peça o código ao aparelho já cadastrado.";
 
-const PHRASE_MISMATCH =
-  "A frase não confere com o código lido. Confirme a frase com quem está no outro aparelho e tente de novo.";
-
 const GRANT_SPENT =
   "Este código já foi usado ou expirou. Peça um novo código no aparelho que já está cadastrado.";
 
@@ -41,16 +37,10 @@ const PASSWORD_MISMATCH = "As senhas não coincidem.";
 
 const NAME_REQUIRED = "Informe seu nome.";
 
-// crypto.subtle needs a secure context — this device unwraps a key and seals its own vault on
-// first contact, so a plain-http join fails at the first key operation unless checked up front.
+// crypto.subtle needs a secure context — this device seals its own vault on first contact,
+// so a plain-http join fails at the first key operation unless checked up front.
 function cryptoAvailable(): boolean {
   return typeof crypto !== "undefined" && crypto.subtle !== undefined;
-}
-
-// Spoken, so only the words carry meaning. Phone keyboards capitalise the first
-// letter and autocorrect dictionary words, and PBKDF2 forgives neither.
-function spokenPhrase(typed: string): string {
-  return typed.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 type Identity = "self" | "other";
@@ -58,26 +48,6 @@ type Identity = "self" | "other";
 type ScanState =
   | { readonly status: "scanning" }
   | { readonly status: "form"; readonly payload: AdmissionPayload };
-
-function parseAdmissionPayload(text: string): AdmissionPayload | undefined {
-  try {
-    const v = JSON.parse(text) as Partial<AdmissionPayload>;
-    if (
-      typeof v.wrappedWorkspaceKey === "string" &&
-      typeof v.salt === "string" &&
-      typeof v.sealedGrant === "string" &&
-      typeof v.actorId === "string" &&
-      typeof v.actorName === "string" &&
-      typeof v.mediadorUrl === "string" &&
-      typeof v.epoch === "number"
-    ) {
-      return v as AdmissionPayload;
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 // Catches this device up with the workspace's log before it is handed to the rest
 // of the app, so the check below ever sees what the log already knows — not an
@@ -117,7 +87,6 @@ export function JoinDevice({
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [scan, setScan] = useState<ScanState>({ status: "scanning" });
-  const [phrase, setPhrase] = useState("");
   const [identity, setIdentity] = useState<Identity>("self");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
@@ -133,7 +102,7 @@ export function JoinDevice({
     const video = videoRef.current;
     if (!video) return;
     return startQrScan(video, (text) => {
-      const payload = parseAdmissionPayload(text);
+      const payload = parseAdmission(text);
       if (!payload) {
         setScanWarning(NOT_AN_INVITATION);
         return false;
@@ -160,23 +129,12 @@ export function JoinDevice({
 
     setBusy(true);
     try {
-      let workspaceKey: CryptoKey;
-      let grant: string;
-      try {
-        const phraseKey = await keyFromPhrase(
-          spokenPhrase(phrase),
-          payload.salt,
-          DEFAULT_ITERATIONS,
-        );
-        workspaceKey = await unwrapKey(payload.wrappedWorkspaceKey, phraseKey);
-        grant = await openText(payload.sealedGrant, phraseKey);
-      } catch {
-        setError(PHRASE_MISMATCH);
-        return;
-      }
-
       // Redeem before sealing: a vault with no usable token would be stranded, with no retry.
-      const registration = await registerReplica(payload.mediadorUrl, thisReplicaId(), grant);
+      const registration = await registerReplica(
+        payload.mediadorUrl,
+        thisReplicaId(),
+        payload.grant,
+      );
       if (!registration.ok) {
         setError(registration.reason === "denied" ? GRANT_SPENT : JOIN_FAILED);
         return;
@@ -185,7 +143,7 @@ export function JoinDevice({
       const vault: Vault = {
         actorId: identity === "self" ? payload.actorId : newOpId(),
         actorName: identity === "self" ? payload.actorName : name.trim(),
-        workspaceKey: await exportWorkspaceKey(workspaceKey),
+        workspaceKey: payload.workspaceKey,
         epoch: payload.epoch,
         mediadorToken: registration.token,
         mediadorUrl: payload.mediadorUrl,
@@ -245,22 +203,6 @@ export function JoinDevice({
 
         {scan.status === "form" && (
           <form onSubmit={submit} className="space-y-4">
-            <div>
-              <label htmlFor="frase" className="text-sm">
-                Frase dita em voz alta
-              </label>
-              <input
-                id="frase"
-                value={phrase}
-                onChange={(e) => setPhrase(e.target.value)}
-                required
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                className="mt-1 h-11 w-full rounded-xl border border-border px-3"
-              />
-            </div>
-
             <fieldset>
               <legend className="text-sm">Quem é você neste aparelho?</legend>
               <label className="mt-2 flex items-center gap-2 text-sm">

@@ -1,12 +1,11 @@
 import { createEngine, memoryStore } from "@multi-class-crdt/engine";
-import { keyFromPhrase, openText, sealText, wrapKey } from "@multi-class-crdt/envelope";
 import { registerActor, schemaOncoLight } from "@multi-class-crdt/schema-oncolight";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_ITERATIONS, hasVault, type Vault } from "../../auth/vault.js";
+import { hasVault, type Vault } from "../../auth/vault.js";
 import { thisReplicaId } from "../../identity.js";
-import type { AdmissionPayload } from "../../keys/phrase.js";
+import type { AdmissionPayload } from "../../keys/admission.js";
 import { startQrScan } from "../../keys/qr-scan.js";
 import { cryptoDeps } from "../../keys/workspace-keys.js";
 import { deleteCursorDatabase } from "../../storage/cursors.js";
@@ -45,30 +44,20 @@ function stubScanner(): {
 
 const GRANT = "grant-de-teste-abc123";
 
-/** The real admission payload shape: the key and the grant both sealed under a phrase-derived key. */
-async function buildPayload(): Promise<{
+/** The real admission payload shape: the key to the record and the grant that redeems it. */
+function buildPayload(): {
   readonly payload: AdmissionPayload;
-  readonly phrase: string;
   readonly workspaceKeyBase64: string;
-}> {
+} {
   const rawKey = new Uint8Array(32);
   crypto.getRandomValues(rawKey);
   const workspaceKeyBase64 = btoa(String.fromCharCode(...rawKey));
-  const workspace = await crypto.subtle.importKey("raw", rawKey, "AES-GCM", true, [
-    "encrypt",
-    "decrypt",
-  ]);
-  const phrase = "frase combinada em voz alta entre os dois aparelhos";
-  const salt = btoa("sal-fixo-de-teste-aaaaaaaaaaaaaaaa");
-  const phraseKey = await keyFromPhrase(phrase, salt, DEFAULT_ITERATIONS);
 
   return {
-    phrase,
     workspaceKeyBase64,
     payload: {
-      wrappedWorkspaceKey: await wrapKey(workspace, phraseKey),
-      salt,
-      sealedGrant: await sealText(GRANT, phraseKey),
+      workspaceKey: workspaceKeyBase64,
+      grant: GRANT,
       actorId: "actor-origem-do-teste",
       actorName: "Helena Original",
       mediadorUrl: "https://mediador-de-teste.example",
@@ -130,13 +119,13 @@ function stubMediador(
   return fetchMock;
 }
 
-async function scanAndTypePhrase(
+/** Reading the code is the whole handover now, so the form appears straight after the scan. */
+async function scanCode(
   scan: (payload: AdmissionPayload) => boolean,
   payload: AdmissionPayload,
-  phrase: string,
 ): Promise<void> {
   scan(payload);
-  await userEvent.type(await screen.findByLabelText("Frase dita em voz alta"), phrase);
+  await screen.findByLabelText("Senha");
 }
 
 async function fillPasswordAndSubmit(): Promise<void> {
@@ -166,12 +155,12 @@ afterEach(async () => {
 
 describe("JoinDevice", () => {
   it("explains an insecure origin instead of offering a button that cannot work", async () => {
-    const { payload, phrase } = await buildPayload();
+    const { payload } = buildPayload();
     const { scan } = stubScanner();
     stubCrypto(undefined);
     render(<JoinDevice onLogin={vi.fn()} onBack={vi.fn()} />);
 
-    await scanAndTypePhrase(scan, payload, phrase);
+    await scanCode(scan, payload);
 
     expect(screen.getByRole("alert").textContent).toMatch(/https ou localhost/i);
     const button = screen.getByRole("button", { name: "Entrar" }) as HTMLButtonElement;
@@ -190,7 +179,7 @@ describe("JoinDevice", () => {
   });
 
   it("keeps scanning, with a warning, after a code that is not an invitation", async () => {
-    const { payload, phrase } = await buildPayload();
+    const { payload } = buildPayload();
     const { scan, scanRaw } = stubScanner();
     render(<JoinDevice onLogin={vi.fn()} onBack={vi.fn()} />);
 
@@ -200,71 +189,22 @@ describe("JoinDevice", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Este código não é um código de admissão do OncoLight. Peça o código ao aparelho já cadastrado.",
     );
-    // Still on the scanning step: the form (and the phrase field) never appeared.
-    expect(screen.queryByLabelText("Frase dita em voz alta")).toBeNull();
+    // Still on the scanning step: the form never appeared.
+    expect(screen.queryByLabelText("Senha")).toBeNull();
 
     // The decoder kept running, so the real admission code still gets through.
     expect(scan(payload)).toBe(true);
-    await userEvent.type(await screen.findByLabelText("Frase dita em voz alta"), phrase);
-  }, 15_000);
-
-  it("leaves no half-built vault when the phrase is wrong", async () => {
-    const { payload } = await buildPayload();
-    const { scan } = stubScanner();
-    const fetchMock = stubMediador();
-    const onLogin = vi.fn();
-    render(<JoinDevice onLogin={onLogin} onBack={vi.fn()} />);
-
-    await scanAndTypePhrase(scan, payload, "frase errada completamente diferente");
-    await fillPasswordAndSubmit();
-
-    expect((await screen.findByRole("alert")).textContent).toMatch(/frase não confere/i);
-    expect(hasVault()).toBe(false);
-    expect(onLogin).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalledWith(
-      expect.stringContaining("/replicas"),
-      expect.anything(),
-    );
-  }, 15_000);
-
-  it("carries no redeemable grant in the code itself, so a photograph of it admits nothing", async () => {
-    const { payload } = await buildPayload();
-
-    // The whole point of the second factor: everything in the QR is either public
-    // or sealed under the spoken phrase.
-    expect(JSON.stringify(payload)).not.toContain(GRANT);
-    expect(payload.sealedGrant).not.toBe(GRANT);
-
-    const wrongPhrase = await keyFromPhrase(
-      "frase que ninguem falou em voz alta",
-      payload.salt,
-      DEFAULT_ITERATIONS,
-    );
-    await expect(openText(payload.sealedGrant, wrongPhrase)).rejects.toThrow();
-  }, 15_000);
-
-  it("joins with a phrase a phone capitalised and padded, since only the words were spoken", async () => {
-    const { payload, phrase } = await buildPayload();
-    const { scan } = stubScanner();
-    stubMediador();
-    const onLogin = vi.fn();
-    render(<JoinDevice onLogin={onLogin} onBack={vi.fn()} />);
-
-    const asTypedOnAPhone = ` ${phrase.charAt(0).toUpperCase()}${phrase.slice(1)}  `;
-    await scanAndTypePhrase(scan, payload, asTypedOnAPhone);
-    await fillPasswordAndSubmit();
-
-    await vi.waitFor(() => expect(onLogin).toHaveBeenCalledOnce(), { timeout: 15_000 });
+    await screen.findByLabelText("Senha");
   }, 15_000);
 
   it("redeems the grant from the code, at the mediador the code names", async () => {
-    const { payload, phrase } = await buildPayload();
+    const { payload } = buildPayload();
     const { scan } = stubScanner();
     const fetchMock = stubMediador();
     const onLogin = vi.fn();
     render(<JoinDevice onLogin={onLogin} onBack={vi.fn()} />);
 
-    await scanAndTypePhrase(scan, payload, phrase);
+    await scanCode(scan, payload);
     await fillPasswordAndSubmit();
 
     // Waits for the whole submit flow to settle, not just the one fetch call —
@@ -280,14 +220,14 @@ describe("JoinDevice", () => {
     expect(body.replicaId).toBe(thisReplicaId());
   }, 15_000);
 
-  it("leaves no vault when the grant is already spent, even with the right phrase", async () => {
-    const { payload, phrase } = await buildPayload();
+  it("leaves no vault when the grant is already spent", async () => {
+    const { payload } = buildPayload();
     const { scan } = stubScanner();
     stubMediador({ registerOk: false });
     const onLogin = vi.fn();
     render(<JoinDevice onLogin={onLogin} onBack={vi.fn()} />);
 
-    await scanAndTypePhrase(scan, payload, phrase);
+    await scanCode(scan, payload);
     await fillPasswordAndSubmit();
 
     expect((await screen.findByRole("alert")).textContent).toBe(
@@ -298,13 +238,13 @@ describe("JoinDevice", () => {
   }, 15_000);
 
   it("blames the mediador, not the grant, for a plain network failure", async () => {
-    const { payload, phrase } = await buildPayload();
+    const { payload } = buildPayload();
     const { scan } = stubScanner();
     stubMediador({ networkFailure: true });
     const onLogin = vi.fn();
     render(<JoinDevice onLogin={onLogin} onBack={vi.fn()} />);
 
-    await scanAndTypePhrase(scan, payload, phrase);
+    await scanCode(scan, payload);
     await fillPasswordAndSubmit();
 
     expect((await screen.findByRole("alert")).textContent).toBe(
@@ -314,15 +254,15 @@ describe("JoinDevice", () => {
     expect(onLogin).not.toHaveBeenCalled();
   }, 15_000);
 
-  it("keeps the same author when joining as the same person", async () => {
-    const { payload, phrase, workspaceKeyBase64 } = await buildPayload();
+  it("keeps the same author, and the key from the code, when joining as the same person", async () => {
+    const { payload, workspaceKeyBase64 } = buildPayload();
     const serverLog = [await sealedActorRow(payload, workspaceKeyBase64)];
     const { scan } = stubScanner();
     stubMediador({ serverLog });
     const onLogin = vi.fn();
     render(<JoinDevice onLogin={onLogin} onBack={vi.fn()} />);
 
-    await scanAndTypePhrase(scan, payload, phrase);
+    await scanCode(scan, payload);
     // "Sou eu mesmo, em outro aparelho" is the default choice — nothing else to pick.
     await fillPasswordAndSubmit();
 
@@ -330,16 +270,18 @@ describe("JoinDevice", () => {
     const vault = onLogin.mock.calls[0]?.[0] as Vault;
     expect(vault.actorId).toBe(payload.actorId);
     expect(vault.mediadorUrl).toBe(payload.mediadorUrl);
+    // The code carries the key itself, so the joining device must store that one and no other.
+    expect(vault.workspaceKey).toBe(workspaceKeyBase64);
     expect(await ownActorOps()).toBe(0);
   }, 20_000);
 
   it("requires a name before joining as someone else", async () => {
-    const { payload, phrase } = await buildPayload();
+    const { payload } = buildPayload();
     const { scan } = stubScanner();
     const fetchMock = stubMediador();
     render(<JoinDevice onLogin={vi.fn()} onBack={vi.fn()} />);
 
-    await scanAndTypePhrase(scan, payload, phrase);
+    await scanCode(scan, payload);
     await userEvent.click(screen.getByLabelText("Sou outra pessoa"));
     // Whitespace satisfies the field's own `required`, so only the app's own trim check catches it.
     await userEvent.type(screen.getByLabelText("Seu nome"), "   ");
@@ -350,12 +292,12 @@ describe("JoinDevice", () => {
   }, 15_000);
 
   it("refuses to proceed when the two password fields do not match", async () => {
-    const { payload, phrase } = await buildPayload();
+    const { payload } = buildPayload();
     const { scan } = stubScanner();
     const fetchMock = stubMediador();
     render(<JoinDevice onLogin={vi.fn()} onBack={vi.fn()} />);
 
-    await scanAndTypePhrase(scan, payload, phrase);
+    await scanCode(scan, payload);
     await userEvent.type(screen.getByLabelText("Senha"), PASSWORD);
     await userEvent.type(screen.getByLabelText("Confirmar senha"), `${PASSWORD}-diferente`);
     await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
@@ -365,13 +307,13 @@ describe("JoinDevice", () => {
   }, 15_000);
 
   it("records a new author when joining as someone else", async () => {
-    const { payload, phrase } = await buildPayload();
+    const { payload } = buildPayload();
     const { scan } = stubScanner();
     stubMediador({ serverLog: [] });
     const onLogin = vi.fn();
     render(<JoinDevice onLogin={onLogin} onBack={vi.fn()} />);
 
-    await scanAndTypePhrase(scan, payload, phrase);
+    await scanCode(scan, payload);
     await userEvent.click(screen.getByLabelText("Sou outra pessoa"));
     await userEvent.type(screen.getByLabelText("Seu nome"), "Rita");
     await fillPasswordAndSubmit();

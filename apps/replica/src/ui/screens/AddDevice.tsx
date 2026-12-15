@@ -1,7 +1,7 @@
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import type { Vault } from "../../auth/vault.js";
-import { type AdmissionPayload, buildAdmission } from "../../keys/phrase.js";
+import { type AdmissionPayload, buildAdmission } from "../../keys/admission.js";
 import { mediadorBaseUrl } from "../../mediador-url.js";
 import { BackLink } from "../BackLink.js";
 
@@ -10,10 +10,9 @@ import { BackLink } from "../BackLink.js";
 const GRANT_FAILED =
   "Não foi possível gerar um código de acesso. Verifique a conexão e tente de novo.";
 
-const VOICE_INSTRUCTION =
-  "Mostre este código para a câmera do outro aparelho e diga esta frase em voz alta para quem " +
-  "está com ele. A frase nunca deve ser digitada a partir desta tela nem enviada pela rede — só " +
-  "vale falada, entre vocês dois.";
+const HANDOVER_INSTRUCTION =
+  "Mostre este código para a câmera do outro aparelho, pessoalmente. Quem ler o código entra na " +
+  "equipe e passa a ver o registro, então não envie esta tela por mensagem nem deixe o código à vista.";
 
 const grantValidity = (minutes: number) =>
   `Este código vale por ${minutes} minutos e só pode ser usado uma vez.`;
@@ -23,7 +22,6 @@ type State =
   | { readonly status: "error" }
   | {
       readonly status: "ready";
-      readonly phrase: string;
       readonly qrSrc: string;
       readonly minutes: number | undefined;
     };
@@ -66,9 +64,8 @@ export function AddDevice({ vault }: { readonly vault: Vault }) {
         if (alive) setState({ status: "error" });
         return;
       }
-      const { payload, phrase } = await buildAdmission(vault, issued.grant);
-      const qrSrc = await qrCodeFor(payload);
-      if (alive) setState({ status: "ready", phrase, qrSrc, minutes: issued.minutes });
+      const qrSrc = await qrCodeFor(buildAdmission(vault, issued.grant));
+      if (alive) setState({ status: "ready", qrSrc, minutes: issued.minutes });
     })();
     return () => {
       alive = false;
@@ -99,12 +96,7 @@ export function AddDevice({ vault }: { readonly vault: Vault }) {
               <img src={state.qrSrc} alt="Código QR de admissão" className="h-full w-full" />
             </div>
 
-            <section className="rounded-card border border-border bg-surface p-4 text-center">
-              <h2 className="mb-2 text-sm text-text-muted">Frase de admissão</h2>
-              <p className="font-display text-xl tracking-wide text-text">{state.phrase}</p>
-            </section>
-
-            <p className="text-sm text-text-muted">{VOICE_INSTRUCTION}</p>
+            <p className="text-sm text-text-muted">{HANDOVER_INSTRUCTION}</p>
             {state.minutes !== undefined && (
               <p className="text-xs text-text-muted">{grantValidity(state.minutes)}</p>
             )}
