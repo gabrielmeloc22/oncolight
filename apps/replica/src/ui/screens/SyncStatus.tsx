@@ -34,7 +34,8 @@ function divergenceLabel(count: number): string {
  *  cycle that ran and found everything already here. */
 function photoLabel(photos: Extract<SyncState, { status: "ready" }>["photos"]): string {
   if (photos === null) return "Ainda não verificado nesta sessão.";
-  if (photos.waiting === 0) return "Todas as fotos registradas já estão neste aparelho.";
+  if (photos.waiting === 0)
+    return "Todas as fotos registradas estão guardadas no mediador. Cada uma é baixada quando você abre a sessão.";
   return photos.waiting === 1
     ? "1 foto ainda não chegou do aparelho que a registrou."
     : `${photos.waiting} fotos ainda não chegaram dos aparelhos que as registraram.`;

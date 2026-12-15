@@ -990,7 +990,7 @@ describe("sync-context photographs", () => {
     if (result.current.status !== "ready") throw new Error("unreachable");
 
     // Recorded here, held by the device that took it, not yet uploaded.
-    expect(result.current.photos).toEqual({ sent: 0, received: 0, waiting: 1 });
+    expect(result.current.photos).toEqual({ sent: 0, waiting: 1 });
   });
 
   it("leaves the record's own sync alone when the photographs fail", async () => {

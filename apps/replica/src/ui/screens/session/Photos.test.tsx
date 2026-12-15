@@ -14,6 +14,7 @@ import {
   createPatientCrypto,
   type PatientCrypto,
 } from "../../../keys/workspace-keys.js";
+import { type SyncState, SyncTestProvider } from "../../../sync-context.js";
 import { Photos } from "./Photos.js";
 
 /** Stands in for the canvas, which jsdom does not have, so capture is testable. */
@@ -51,6 +52,33 @@ function mount(value: readonly PhotoPayload[], onChange = vi.fn(), withCrypto = 
     </EngineTestProvider>,
   );
   return onChange;
+}
+
+/** A record that names a photograph this device does not hold, with a fetcher for it. */
+function mountWithSync(
+  value: readonly PhotoPayload[],
+  fetchPhoto: (name: string) => Promise<boolean>,
+) {
+  const state: SyncState = {
+    status: "ready",
+    pendingToPublish: 0,
+    divergences: [],
+    gaps: {},
+    unreadable: 0,
+    syncing: false,
+    lastError: null,
+    photos: null,
+    fetchPhoto,
+    syncNow: async () => {},
+    erase: async () => ({ ok: true }),
+  };
+  render(
+    <EngineTestProvider engine={engine} crypto={crypto}>
+      <SyncTestProvider state={state}>
+        <Photos patientId="p1" value={value} onChange={vi.fn()} />
+      </SyncTestProvider>
+    </EngineTestProvider>,
+  );
 }
 
 function photoFile(): File {
@@ -116,6 +144,41 @@ describe("Photos", () => {
     mount([{ moment: "depois", contentHash, width: 1600, height: 1200, capturedAt: 1 }]);
 
     expect(await screen.findByText("Registrada em outro aparelho")).toBeDefined();
+  });
+
+  it("fetches a photograph taken elsewhere, at the moment it is about to be shown", async () => {
+    const sealed = await crypto.seal("p1", COMPRESSED);
+    const contentHash = await putBlob(new Blob([sealed]));
+    // Named by the record and absent from this device, the way one recorded on
+    // another phone arrives: the sync pass no longer brings it.
+    await clearDrafts();
+    const fetchPhoto = vi.fn(async (name: string) => {
+      if (name !== contentHash) return false;
+      await putBlob(new Blob([sealed]));
+      return true;
+    });
+
+    mountWithSync(
+      [{ moment: "antes", contentHash, width: 1600, height: 1200, capturedAt: 1 }],
+      fetchPhoto,
+    );
+
+    const image = await screen.findByRole("img", { name: "Foto (Antes)" });
+    expect(image.getAttribute("src")).toBe("blob:foto");
+    expect(fetchPhoto).toHaveBeenCalledWith(contentHash);
+  });
+
+  it("says it is on another device when it cannot be fetched, instead of waiting", async () => {
+    const contentHash = "c".repeat(64);
+    const fetchPhoto = vi.fn(async () => false);
+
+    mountWithSync(
+      [{ moment: "antes", contentHash, width: 1600, height: 1200, capturedAt: 1 }],
+      fetchPhoto,
+    );
+
+    expect(await screen.findByText("Registrada em outro aparelho")).toBeDefined();
+    expect(fetchPhoto).toHaveBeenCalledWith(contentHash);
   });
 
   it("stores nothing it could not seal, and says so", async () => {

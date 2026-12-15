@@ -43,6 +43,11 @@ export type SyncState =
       readonly lastError: string | null;
       /** The last photograph pass of this session; null until one has run. */
       readonly photos: PhotoSyncResult | null;
+      /**
+       * Fetches one photograph, for a screen that is about to show it. The pass
+       * above only sends, so this is the only way one arrives from elsewhere.
+       */
+      readonly fetchPhoto: (name: string) => Promise<boolean>;
       readonly syncNow: () => Promise<void>;
       /**
        * Erases operations everywhere: the mediador stops carrying them and
@@ -295,6 +300,11 @@ export function SyncProvider({
     [composed, replication, onRevoked],
   );
 
+  const fetchPhoto = useCallback(
+    async (name: string) => (composed ? composed.photos.pull(name) : false),
+    [composed],
+  );
+
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -341,6 +351,7 @@ export function SyncProvider({
       syncing,
       lastError,
       photos,
+      fetchPhoto,
       syncNow,
       erase,
     };
@@ -353,11 +364,22 @@ export function SyncProvider({
     syncing,
     lastError,
     photos,
+    fetchPhoto,
     syncNow,
     erase,
   ]);
 
   return <Ctx.Provider value={state}>{children}</Ctx.Provider>;
+}
+
+/**
+ * The photograph fetcher, or undefined where there is no provider — a screen
+ * rendered in a test, or before a device has registered. The thumbnail then
+ * shows what it holds, which is what it did before fetching existed.
+ */
+export function usePhotoFetch(): ((name: string) => Promise<boolean>) | undefined {
+  const s = useContext(Ctx);
+  return s?.status === "ready" ? s.fetchPhoto : undefined;
 }
 
 export function useSyncState(): SyncState {

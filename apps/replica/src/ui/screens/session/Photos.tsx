@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { getBlob, putBlob } from "../../../drafts/store.js";
 import { usePatientCrypto } from "../../../engine-context.js";
 import { preparePhoto } from "../../../photos/prepare.js";
+import { usePhotoFetch } from "../../../sync-context.js";
 
 const MOMENT_LABELS: Record<PhotoPayload["moment"], string> = {
   antes: "Antes",
@@ -128,6 +129,7 @@ type ThumbnailState =
 /** Renders one stored photo by hash — the only local state here, since getBlob is async. Never reaches onChange. */
 function PhotoThumbnail({ photo, patientId }: { photo: PhotoPayload; patientId: string }) {
   const crypto = usePatientCrypto();
+  const fetchPhoto = usePhotoFetch();
   const [state, setState] = useState<ThumbnailState>({ kind: "loading" });
 
   useEffect(() => {
@@ -136,7 +138,12 @@ function PhotoThumbnail({ photo, patientId }: { photo: PhotoPayload; patientId: 
     setState({ kind: "loading" });
 
     async function show(): Promise<ThumbnailState> {
-      const sealed = await getBlob(photo.contentHash);
+      // Fetched here and nowhere else: the record names every photograph the
+      // team ever took, and this is the moment one of them is worth bytes.
+      let sealed = await getBlob(photo.contentHash);
+      if (sealed === undefined && fetchPhoto !== undefined) {
+        if (await fetchPhoto(photo.contentHash)) sealed = await getBlob(photo.contentHash);
+      }
       if (sealed === undefined) return { kind: "missing" };
       if (crypto === undefined) return { kind: "unreadable" };
       const bytes = await crypto.open(patientId, new Uint8Array(await sealed.arrayBuffer()));
@@ -159,7 +166,7 @@ function PhotoThumbnail({ photo, patientId }: { photo: PhotoPayload; patientId: 
       alive = false;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [photo.contentHash, patientId, crypto]);
+  }, [photo.contentHash, patientId, crypto, fetchPhoto]);
 
   if (state.kind === "missing") {
     return <Placeholder>Registrada em outro aparelho</Placeholder>;

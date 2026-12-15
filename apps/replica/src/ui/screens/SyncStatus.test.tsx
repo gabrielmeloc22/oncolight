@@ -22,6 +22,7 @@ function ready(overrides: Partial<ReadyState> = {}): SyncState {
     unreadable: 0,
     syncing: false,
     lastError: null,
+    fetchPhoto: async () => false,
     photos: null,
     syncNow: vi.fn().mockResolvedValue(undefined),
     erase: async () => ({ ok: true }),
@@ -357,7 +358,7 @@ describe("SyncStatus, photographs", () => {
   it("names how many are still on the aparelho that took them", () => {
     render(
       <MemoryRouter>
-        <SyncTestProvider state={ready({ photos: { sent: 1, received: 0, waiting: 2 } })}>
+        <SyncTestProvider state={ready({ photos: { sent: 1, waiting: 2 } })}>
           <SyncStatus />
         </SyncTestProvider>
       </MemoryRouter>,
@@ -368,15 +369,19 @@ describe("SyncStatus, photographs", () => {
     ).toBeDefined();
   });
 
-  it("says so plainly once every photograph is here", () => {
+  it("says every photograph is safe at the mediador, not that it is on this device", () => {
     render(
       <MemoryRouter>
-        <SyncTestProvider state={ready({ photos: { sent: 0, received: 3, waiting: 0 } })}>
+        <SyncTestProvider state={ready({ photos: { sent: 3, waiting: 0 } })}>
           <SyncStatus />
         </SyncTestProvider>
       </MemoryRouter>,
     );
 
-    expect(screen.getByText("Todas as fotos registradas já estão neste aparelho.")).toBeDefined();
+    expect(
+      screen.getByText(
+        "Todas as fotos registradas estão guardadas no mediador. Cada uma é baixada quando você abre a sessão.",
+      ),
+    ).toBeDefined();
   });
 });

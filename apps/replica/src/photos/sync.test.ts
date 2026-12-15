@@ -63,7 +63,7 @@ function mediador(
   });
 }
 
-describe("createPhotoSync", () => {
+describe("createPhotoSync.run", () => {
   it("sends a photograph this device holds and the mediador does not", async () => {
     const name = await held("sealed photograph");
     const e = await engineWithPhotos(name);
@@ -76,7 +76,7 @@ describe("createPhotoSync", () => {
     const result = await syncWith(e, fetchMock).run();
 
     expect(sent).toEqual([name]);
-    expect(result).toMatchObject({ sent: 1, received: 0, waiting: 0 });
+    expect(result).toEqual({ sent: 1, waiting: 0 });
   });
 
   it("sends nothing the mediador already carries", async () => {
@@ -91,20 +91,21 @@ describe("createPhotoSync", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("fetches a photograph the record names and this device lacks", async () => {
-    const bytes = new TextEncoder().encode("taken on the other phone");
-    const name = await hashOf("taken on the other phone");
-    const e = await engineWithPhotos(name);
-    const fetchMock = mediador([], () => new Response(bytes, { status: 200 }));
+  it("fetches nothing it is not being asked to show, however many the record names", async () => {
+    const first = await hashOf("one the mediador holds");
+    const second = await hashOf("another the mediador holds");
+    const e = await engineWithPhotos(first, second);
+    const fetchMock = mediador(
+      [],
+      () => new Response(new TextEncoder().encode("one the mediador holds"), { status: 200 }),
+    );
 
     const result = await syncWith(e, fetchMock).run();
 
-    expect(result).toMatchObject({ received: 1, waiting: 0 });
-    expect(await blobHashes()).toContain(name);
-    const stored = await getBlob(name);
-    expect(new TextDecoder().decode(await (stored as Blob).arrayBuffer())).toBe(
-      "taken on the other phone",
-    );
+    // The record names two this device lacks, and a pass still costs one request.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ sent: 0, waiting: 0 });
+    expect(await blobHashes()).not.toContain(first);
   });
 
   it("waits for one nobody has uploaded yet, rather than reporting a failure", async () => {
@@ -114,9 +115,58 @@ describe("createPhotoSync", () => {
 
     const result = await syncWith(e, fetchMock).run();
 
-    expect(result).toMatchObject({ sent: 0, received: 0, waiting: 1 });
+    expect(result).toEqual({ sent: 0, waiting: 1 });
     // Asked, and nothing more: it is not here to send and not there to fetch.
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("carries on when one upload fails, since the rest are still worth sending", async () => {
+    const first = await held("the first photograph");
+    const second = await held("the second photograph");
+    const e = await engineWithPhotos(first, second);
+    const fetchMock = mediador([first, second], (name) => {
+      if (name === first) throw new Error("the connection dropped");
+      return new Response(JSON.stringify({ stored: true }), { status: 201 });
+    });
+
+    const result = await syncWith(e, fetchMock).run();
+
+    expect(result.sent).toBe(1);
+  });
+
+  it("asks nothing of the mediador when the record names no photograph", async () => {
+    const e = await engineWithPhotos();
+    const fetchMock = mediador([]);
+
+    const result = await syncWith(e, fetchMock).run();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ sent: 0, waiting: 0 });
+  });
+});
+
+describe("createPhotoSync.pull", () => {
+  it("fetches the one photograph it was asked for", async () => {
+    const bytes = new TextEncoder().encode("taken on the other phone");
+    const name = await hashOf("taken on the other phone");
+    const e = await engineWithPhotos(name);
+    const fetchMock = mediador([], () => new Response(bytes, { status: 200 }));
+
+    expect(await syncWith(e, fetchMock).pull(name)).toBe(true);
+
+    const stored = await getBlob(name);
+    expect(new TextDecoder().decode(await (stored as Blob).arrayBuffer())).toBe(
+      "taken on the other phone",
+    );
+  });
+
+  it("asks for nothing when the photograph is already here", async () => {
+    const name = await held("already on this device");
+    const e = await engineWithPhotos(name);
+    const fetchMock = mediador([]);
+
+    expect(await syncWith(e, fetchMock).pull(name)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("refuses bytes that are not the photograph that was asked for", async () => {
@@ -127,35 +177,25 @@ describe("createPhotoSync", () => {
       () => new Response(new TextEncoder().encode("something else"), { status: 200 }),
     );
 
-    const result = await syncWith(e, fetchMock).run();
-
-    expect(result.received).toBe(0);
+    expect(await syncWith(e, fetchMock).pull(name)).toBe(false);
     expect(await getBlob(name)).toBeUndefined();
   });
 
-  it("carries on when one photograph fails, since the rest are still worth moving", async () => {
-    const first = await hashOf("the first photograph");
-    const second = await hashOf("the second photograph");
-    const e = await engineWithPhotos(first, second);
-    const fetchMock = mediador([], (name) =>
-      name === first
-        ? new Response(null, { status: 500 })
-        : new Response(new TextEncoder().encode("the second photograph"), { status: 200 }),
-    );
+  it("answers no when the mediador does not have it either", async () => {
+    const name = await hashOf("nobody uploaded this one");
+    const e = await engineWithPhotos(name);
+    const fetchMock = mediador([name]);
 
-    const result = await syncWith(e, fetchMock).run();
-
-    expect(result.received).toBe(1);
-    expect(await blobHashes()).toContain(second);
+    expect(await syncWith(e, fetchMock).pull(name)).toBe(false);
   });
 
-  it("asks nothing of the mediador when the record names no photograph", async () => {
-    const e = await engineWithPhotos();
-    const fetchMock = mediador([]);
+  it("answers no when fetching throws, rather than failing the screen that asked", async () => {
+    const name = await hashOf("the connection will drop");
+    const e = await engineWithPhotos(name);
+    const fetchMock = mediador([], () => {
+      throw new Error("the connection dropped");
+    });
 
-    const result = await syncWith(e, fetchMock).run();
-
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(result).toEqual({ sent: 0, received: 0, waiting: 0 });
+    expect(await syncWith(e, fetchMock).pull(name)).toBe(false);
   });
 });

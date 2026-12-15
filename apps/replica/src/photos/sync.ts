@@ -10,16 +10,26 @@ import { blobHashes, getBlob, putBlob } from "../drafts/store.js";
  * The bytes are already sealed under the patient's key where they were taken,
  * and named by their own hash, so this moves them without opening them and
  * without knowing which patient they belong to.
+ *
+ * Sending is eager and fetching is not. The record names every photograph the
+ * team ever took, which at the measured size is over a gigabyte a year for one
+ * unit, so a device that pulled them all would spend the ward's connection and
+ * its own storage on images nobody asked to see. One is fetched when a screen
+ * is about to show it.
  */
 
 export type PhotoSyncResult = {
   readonly sent: number;
-  readonly received: number;
   /** Named by the record, held by nobody the mediador has heard from yet. */
   readonly waiting: number;
 };
 
-export type PhotoSync = { run(): Promise<PhotoSyncResult> };
+export type PhotoSync = {
+  /** Sends what this device holds and the mediador lacks. Fetches nothing. */
+  run(): Promise<PhotoSyncResult>;
+  /** Fetches one, because something is about to show it. */
+  pull(name: string): Promise<boolean>;
+};
 
 export function createPhotoSync(deps: {
   readonly record: Engine["record"];
@@ -66,16 +76,33 @@ export function createPhotoSync(deps: {
   }
 
   return {
+    async pull(name) {
+      if ((await blobHashes()).has(name)) return true;
+      try {
+        return await receive(name);
+      } catch (reason) {
+        console.error("photos: fetching one failed —", reason);
+        return false;
+      }
+    },
+
     async run() {
       const named = deps.record.select(photoHashes()).get();
-      if (named.length === 0) return { sent: 0, received: 0, waiting: 0 };
+      if (named.length === 0) return { sent: 0, waiting: 0 };
 
       const held = await blobHashes();
       const missing = await missingAt(named);
 
       let sent = 0;
+      let waiting = 0;
       for (const name of named) {
-        if (!missing.has(name) || !held.has(name)) continue;
+        if (!missing.has(name)) continue;
+        // Recorded on a device that has not uploaded it yet. Nothing to do but
+        // ask again next time.
+        if (!held.has(name)) {
+          waiting++;
+          continue;
+        }
         try {
           if (await send(name)) sent++;
         } catch (reason) {
@@ -83,24 +110,7 @@ export function createPhotoSync(deps: {
         }
       }
 
-      let received = 0;
-      let waiting = 0;
-      for (const name of named) {
-        if (held.has(name)) continue;
-        // Recorded on a device that has not uploaded it yet. Nothing to do but
-        // ask again next time.
-        if (missing.has(name)) {
-          waiting++;
-          continue;
-        }
-        try {
-          if (await receive(name)) received++;
-        } catch (reason) {
-          console.error("photos: fetching one failed —", reason);
-        }
-      }
-
-      return { sent, received, waiting };
+      return { sent, waiting };
     },
   };
 }
