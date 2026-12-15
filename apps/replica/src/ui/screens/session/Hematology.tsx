@@ -1,6 +1,6 @@
 import { type ExamPayload, HEMATOLOGY_ANALYTES } from "@multi-class-crdt/schema-oncolight";
 
-const dateInputClass = "mt-1 h-11 w-full rounded-xl border border-border px-3 text-text";
+const dateInputClass = "mt-1 h-11 w-full min-w-0 rounded-xl border border-border px-3 text-text";
 const valueInputClass = "h-11 w-full rounded-xl border border-border px-2 text-sm text-text";
 
 // Values are plain text, never type="number" — a nurse may write "< 500" or "não realizado", stored verbatim.
@@ -27,7 +27,7 @@ export function Hematology({
       </p>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <label className="block text-sm text-text-muted">
+        <label className="block min-w-0 text-sm text-text-muted">
           Data da coleta (basal)
           <input
             type="date"
@@ -36,7 +36,7 @@ export function Hematology({
             className={dateInputClass}
           />
         </label>
-        <label className="block text-sm text-text-muted">
+        <label className="block min-w-0 text-sm text-text-muted">
           Data da coleta (pós-QT)
           <input
             type="date"
