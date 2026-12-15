@@ -59,7 +59,7 @@ export const educationTopics: readonly EducationTopic[] = [
       {
         heading: "Definição",
         paragraphs: [
-          "A fotobiomodulação é uma terapia não invasiva que utiliza luz de baixa intensidade, nos espectros vermelho e infravermelho, para estimular respostas biológicas nos tecidos, sendo amplamente utilizada na prevenção e tratamento da mucosite oral.",
+          "A fotobiomodulação com laser de baixa potência é uma terapia não invasiva que utiliza luz de baixa intensidade, nos espectros vermelho e infravermelho, para estimular respostas biológicas nos tecidos, sendo amplamente utilizada na prevenção e tratamento da mucosite oral.",
         ],
       },
       {
@@ -71,7 +71,7 @@ export const educationTopics: readonly EducationTopic[] = [
       {
         heading: "Uso de fotossensibilizador",
         paragraphs: [
-          "Quando associada a um fotossensibilizador (terapia fotodinâmica), a luz promove a formação de espécies reativas de oxigênio com ação antimicrobiana, contribuindo para o controle de infecções locais e redução da dor.",
+          "Quando associada a um fotossensibilizador, a terapia fotodinâmica antimicrobiana (aPDT) promove a formação de espécies reativas de oxigênio com ação antimicrobiana, contribuindo para o controle de infecções locais.",
         ],
       },
       {
