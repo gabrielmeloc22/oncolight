@@ -5,7 +5,10 @@
 	# `reverse_proxy`, so a plain matcher would see every one of these paths
 	# already rewritten to /index.html. `handle` blocks are mutually exclusive
 	# and run in the order written.
-	@mediador path /health /replicas /admissions /log /erasures
+	# /blobs/* needs the wildcard: a photograph's path carries its hash, and
+	# without it both blob routes and /revocations fall through to the file
+	# server, which answers 405 to a POST and index.html to a GET.
+	@mediador path /health /replicas /admissions /log /erasures /revocations /blobs/*
 	handle @mediador {
 		# The mediador answers on this same origin, so no cross-origin request is
 		# made and ONCOLIGHT_ALLOWED_ORIGIN does not need to be set.
