@@ -155,7 +155,7 @@ function Ready({ state }: { readonly state: Extract<SyncState, { status: "ready"
         <section className="rounded-card border border-border bg-surface p-4">
           <h2 className="mb-1 text-sm text-text-muted">Aparelhos</h2>
           <p className="text-sm text-text">
-            Admita outro aparelho mostrando um código e dizendo uma frase em voz alta.
+            Admita outro aparelho mostrando um código para a câmera dele, pessoalmente.
           </p>
           <div className="mt-2 flex gap-4">
             <Link to="/devices" className="text-sm text-brand-600">
